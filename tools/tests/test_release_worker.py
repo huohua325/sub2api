@@ -106,6 +106,78 @@ class ReleaseWorkerTests(unittest.TestCase):
                     local_zip=slip_path, run_preflight=False,
                 )
 
+    def test_ci_upgrade_policy_validates_and_enforces_zero_migration_preservation(self):
+        from release_server import deploy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'deploy'
+            spool = Path(tmp) / 'spool'
+            (root / 'bin').mkdir(parents=True)
+            (root / 'releases').mkdir(parents=True)
+            baseline_bin = root / 'bin' / 'sub2api'
+            baseline_bin.write_bytes(b'old-production-binary')
+            commit = 'c' * 40
+            new_binary = b'new-ci-candidate-binary'
+            new_sha = hashlib.sha256(new_binary).hexdigest()
+            zip_bytes, manifest = make_candidate_zip('0.2.26-mile.20261130.rc1', commit, 777, new_binary)
+            local_zip = Path(tmp) / 'candidate.zip'
+            local_zip.write_bytes(zip_bytes)
+
+            submitted = release_worker.submit_candidate(spool, '0.2.26-mile.20261130.rc1', commit, new_sha, 777)
+            staged = release_worker.stage_from_submission(
+                submitted['submission_file'], root, spool, 'huohua325/sub2api', '',
+                local_zip=local_zip, run_preflight=False,
+            )
+            policy = release_worker.build_ci_upgrade_policy(staged)
+            policy.validate(manifest)
+            self.assertTrue(policy.can_rollback(None))
+
+            tampered = dict(manifest, migrations_sha256='f' * 64)
+            with self.assertRaises(DeliveryError):
+                policy.validate(tampered)
+
+            # Verify release_server.deploy accepts this CI candidate policy in plan mode.
+            release_dir = Path(staged['release_dir'])
+            manifest_on_disk = json.loads((release_dir / 'manifest.json').read_text(encoding='utf-8'))
+            manifest_on_disk['baseline_sha256'] = hashlib.sha256(baseline_bin.read_bytes()).hexdigest()
+            (release_dir / 'manifest.json').write_text(json.dumps(manifest_on_disk), encoding='utf-8')
+
+            class FakeRuntime:
+                def preflight(self):
+                    return {'modes': ['shadow', 'shadow']}
+
+            planned = deploy(root, release_dir, FakeRuntime(), apply=False, upgrade=policy)
+            self.assertEqual(planned['status'], 'planned')
+            self.assertEqual(planned['sha256'], new_sha)
+
+            # Adding an unexpected migration during apply must be rejected by assert_preserved.
+            base_snapshot = {
+                'as_of': '2026-11-30T00:00:00Z',
+                'clocks': [],
+                'migrations': [{'filename': '252_channel_pricing_ultrafast_multiplier.sql', 'checksum': '1' * 64}],
+                'immutable': {'anchors': []},
+                'durable_ids': {},
+                'requests': [],
+                'access': [],
+                'ultrafast_enabled': False,
+                'fallback': {'api_fallback_policies': []},
+                'account_standby': [],
+                'channel_ultrafast': [],
+                'experiment': {
+                    'policy': {},
+                    'experiment_quota_charges': [],
+                    'experiment_quota_attempts': [],
+                    'experiment_quota_settlement_events': [],
+                    'usage': [],
+                    'wallets': [],
+                },
+            }
+            policy.assert_preserved(base_snapshot, base_snapshot)
+            mutated = json.loads(json.dumps(base_snapshot))
+            mutated['migrations'].append({'filename': '999_unexpected.sql', 'checksum': '2' * 64})
+            with self.assertRaises(DeliveryError):
+                policy.assert_preserved(base_snapshot, mutated)
+
 
 if __name__ == '__main__':
     unittest.main()

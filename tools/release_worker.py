@@ -220,6 +220,43 @@ def stage_from_submission(submission_file, deploy_root, spool_dir, repo, token, 
     return record
 
 
+def build_ci_upgrade_policy(expected_record):
+    from upstream_v0225_upgrade import UpstreamV0225Upgrade
+
+    class MigrationFreeCIUpgrade(UpstreamV0225Upgrade):
+        """Quota-, experiment-, and migration-preserving policy for verified CI candidates."""
+
+        def __init__(self, expected):
+            self.expected = dict(expected)
+            self.contract = {
+                'name': 'mile-ci-migration-free-v1',
+                'source_commit': self.expected['source_commit'],
+                'migrations': {},
+                'database_migrations': {},
+            }
+
+        def validate(self, manifest):
+            if manifest.get('kind') != 'mile-ci-release-candidate' or manifest.get('schema') != 1:
+                raise DeliveryError('Verified mile-ci-release-candidate manifest required')
+            if manifest.get('version') != self.expected['version']:
+                raise DeliveryError('Candidate manifest version does not match staged record')
+            if manifest.get('source_commit') != self.expected['source_commit']:
+                raise DeliveryError('Candidate manifest source_commit does not match staged record')
+            if int(manifest.get('workflow_run_id', -1)) != int(self.expected['workflow_run_id']):
+                raise DeliveryError('Candidate manifest workflow_run_id does not match staged record')
+            if manifest.get('sha256') != self.expected['binary_sha256']:
+                raise DeliveryError('Candidate manifest binary SHA-256 does not match staged record')
+            if (manifest.get('migrations_count') != self.expected['migrations_count']
+                    or manifest.get('migrations_sha256') != self.expected['migrations_sha256']):
+                raise DeliveryError('Candidate migrations fingerprint changed after staging')
+
+        def can_rollback(self, runtime):
+            # Migration-free CI releases preserve database schema compatibility with the live baseline.
+            return True
+
+    return MigrationFreeCIUpgrade(expected_record)
+
+
 def apply_approved_release(release_id, deploy_root, spool_dir, approve=False):
     if not approve:
         raise DeliveryError('Refusing production apply without explicit --approve confirmation')
@@ -229,6 +266,8 @@ def apply_approved_release(release_id, deploy_root, spool_dir, approve=False):
     if not staged_file.is_file():
         raise DeliveryError(f'Staged candidate record not found: {staged_file}')
     record = json.loads(staged_file.read_text(encoding='utf-8'))
+    if record.get('status') == 'deployed':
+        raise DeliveryError(f'Staged candidate has already been deployed: {release_id}')
     release_dir = Path(record['release_dir'])
     manifest_path = release_dir / 'manifest.json'
     binary_path = release_dir / 'sub2api'
@@ -246,7 +285,14 @@ def apply_approved_release(release_id, deploy_root, spool_dir, approve=False):
 
     from release_server import deploy
     from upstream_v0225_upgrade import UpstreamV0225Runtime
-    result = deploy(Path(deploy_root), release_dir, UpstreamV0225Runtime(Path(deploy_root), release_dir), apply=True)
+    policy = build_ci_upgrade_policy(record)
+    result = deploy(
+        Path(deploy_root),
+        release_dir,
+        UpstreamV0225Runtime(Path(deploy_root), release_dir),
+        apply=True,
+        upgrade=policy,
+    )
     record['status'] = 'deployed'
     record['deployed_at'] = utcnow()
     record['deploy_result'] = result

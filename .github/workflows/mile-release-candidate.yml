@@ -41,10 +41,11 @@ jobs:
         run: |
           SHA=$(git rev-parse HEAD)
           SHORT=${SHA:0:9}
+          BASE_VER=$(tr -d '\r\n' < backend/cmd/server/VERSION)
           if [ -n "$INPUT_VERSION" ]; then
             VER="$INPUT_VERSION"
           else
-            VER="0.2.25-mile.$(date -u +%Y%m%d).rc-${SHORT}"
+            VER="${BASE_VER}-mile.$(date -u +%Y%m%d).rc-${SHORT}"
           fi
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
@@ -61,6 +62,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm run lint:check
+          pnpm run check:i18n
           pnpm run test:run
           pnpm exec vue-tsc -b
           pnpm exec vite build --config vite.config.ts
@@ -152,10 +154,10 @@ jobs:
           check-latest: false
           cache: true
           cache-dependency-path: backend/go.sum
-      - name: Run targeted gateway and auth tests
+      - name: Run targeted gateway, auth, and upstream service tests
         working-directory: backend
         run: |
-          go test -race -tags unit ./internal/pkg/t3gateway ./internal/server ./internal/server/routes ./internal/service -run 'TestGateway|TestNativeT3|TestDevelopmentWorkspaceAdminSession' -count=1
+          go test -race -tags unit ./internal/pkg/t3gateway ./internal/server ./internal/server/routes ./internal/service -run 'TestGateway|TestNativeT3|TestDevelopmentWorkspaceAdminSession|TestFilterGrokFreeQuotaAccounts|TestOpenAIAccountSchedulerLoadBalanceAppliesGrokFreeQuotaGate|TestGrokFreeQuotaGateIsSchedulerOnlyAdminPathUnfiltered|TestSweepGrokFreeQuotaGateCacheDropsStaleEntries|TestResolveGrokFreeQuotaGateSettings|TestIsExplicitGrokFreeOAuthAccount|TestClassifyUpstreamTransportError' -count=1
       - name: Build immutable Linux/amd64 embedded binary
         working-directory: backend
         run: |
@@ -185,6 +187,12 @@ jobs:
           for sql in sorted(Path('backend/migrations').glob('*.sql')):
               migrations[sql.name] = hashlib.sha256(sql.read_bytes()).hexdigest()
 
+          dist_root = Path('backend/internal/web/dist')
+          frontend_files = {}
+          for item in sorted(dist_root.rglob('*')):
+              if item.is_file():
+                  frontend_files[item.relative_to(dist_root).as_posix()] = hashlib.sha256(item.read_bytes()).hexdigest()
+
           quota_summary = json.loads(Path('/tmp/quota/quota-summary.json').read_text(encoding='utf-8'))
           manifest = {
               'schema': 1,
@@ -200,14 +208,14 @@ jobs:
               'quota_tests': quota_summary,
               'migrations_count': len(migrations),
               'migrations_sha256': hashlib.sha256(json.dumps(migrations, sort_keys=True).encode()).hexdigest(),
+              'frontend_files': frontend_files,
               'created_at': datetime.now(timezone.utc).isoformat(),
           }
           (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
-          for tool in ['delivery_core.py', 'release_server.py', 'upstream_v0225_upgrade.py', 't3_workspace_upgrade.py', 'release_worker.py']:
-              src = Path('tools') / tool
-              if src.exists():
-                  shutil.copy2(src, out / tool)
-          print(json.dumps(manifest, indent=2))
+          for tool in sorted(Path('tools').glob('*.py')):
+              shutil.copy2(tool, out / tool.name)
+          print(json.dumps({k: v for k, v in manifest.items() if k != 'frontend_files'}, indent=2))
+          print(f'frontend_files_count={len(frontend_files)}')
           PY
       - uses: actions/upload-artifact@v7
         with:
