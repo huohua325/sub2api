@@ -147,7 +147,7 @@ describe('UsageMonitorParents subscription guard & audit flows', () => {
           drop: { id: 1, account_id: 14, purpose: 'grok', window_end: '2026-12-04T08:00:00Z', observed_at: '2026-11-29T08:00:00Z', used: '4', source: 'grok_billing', processed: true },
           recovery: { id: 2, account_id: 14, purpose: 'grok', window_end: '2026-12-04T08:00:00Z', observed_at: '2026-11-29T10:41:25Z', used: '100', source: 'grok_billing', processed: true },
           credit: '96.00000000',
-          entries: [{ request_id: 77029, user_id: 9, purpose: 'grok', before_points: '96.00000000', delta: '-96.00000000' }],
+          entries: [{ request_row_id: 77029, user_id: 9, purpose: 'grok', before_points: '96.00000000', delta: '-96.00000000' }],
         },
       ],
       review: [],

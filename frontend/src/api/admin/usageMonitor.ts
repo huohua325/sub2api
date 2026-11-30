@@ -311,7 +311,7 @@ export interface CodingQuotaAuditObservation {
 }
 
 export interface CodingQuotaAuditEntry {
-  request_id: number
+  request_row_id: number
   user_id: number
   purpose: string
   before_points: string

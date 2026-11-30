@@ -53,7 +53,7 @@ INSERT INTO account_groups VALUES(14,1);`)
 
 	// Circuit breaker MUST protect students from being dumped +96 points.
 	require.Equal(t, "4.00000000", quotaUsed(t, r, 1, base.Add(142*time.Minute), service.PurposeGrok).Used)
-	require.Equal(t, "0", quotaUsed(t, r, 2, base.Add(142*time.Minute), service.PurposeGrok).Used)
+	require.Equal(t, "0.00000000", quotaUsed(t, r, 2, base.Add(142*time.Minute), service.PurposeGrok).Used)
 
 	// Pending rows must transition to unmetered (points=0), preserving raw records.
 	var unmeteredCount int

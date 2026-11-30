@@ -103,23 +103,46 @@ jobs:
       - name: Verify isolated PostgreSQL quota race suite (zero skips)
         working-directory: backend
         run: |
+          set +e
           go test -json -race ./internal/repository -run '^TestCodingQuotaDB' -count=1 > /tmp/quota-race.jsonl
-          python3 - <<'PY'
-          import json
+          TEST_EXIT=$?
+          set -e
+          python3 - "$TEST_EXIT" <<'PY'
+          import json, sys
+          test_exit = int(sys.argv[1])
           passed = skipped = failed = 0
+          outputs = {}
+          failed_tests = []
+          skipped_tests = []
           with open('/tmp/quota-race.jsonl', encoding='utf-8') as f:
               for line in f:
+                  line = line.strip()
+                  if not line or not line.startswith('{'):
+                      continue
                   ev = json.loads(line)
-                  if ev.get('Test', '').startswith('TestCodingQuotaDB'):
-                      act = ev.get('Action')
+                  tname = ev.get('Test', '')
+                  act = ev.get('Action')
+                  if act == 'output' and tname:
+                      outputs.setdefault(tname, []).append(ev.get('Output', ''))
+                  if tname.startswith('TestCodingQuotaDB'):
                       if act == 'pass': passed += 1
-                      elif act == 'skip': skipped += 1
-                      elif act == 'fail': failed += 1
-          summary = {'passed': passed, 'skipped': skipped, 'failed': failed}
+                      elif act == 'skip':
+                          skipped += 1
+                          skipped_tests.append(tname)
+                      elif act == 'fail':
+                          failed += 1
+                          failed_tests.append(tname)
+          for tname in failed_tests:
+              print(f'=== FAILED: {tname} ===')
+              print(''.join(outputs.get(tname, [])))
+          for tname in skipped_tests:
+              print(f'=== SKIPPED: {tname} ===')
+              print(''.join(outputs.get(tname, [])))
+          summary = {'passed': passed, 'skipped': skipped, 'failed': failed, 'test_exit': test_exit}
           print(json.dumps(summary))
           with open('/tmp/quota-summary.json', 'w', encoding='utf-8') as out:
               json.dump(summary, out, indent=2)
-          if not passed or skipped or failed:
+          if test_exit != 0 or not passed or skipped or failed:
               raise SystemExit(f'Quota race gate failed: {summary}')
           PY
       - uses: actions/upload-artifact@v7

@@ -230,10 +230,13 @@ func spikeEpisode(s Snapshot, beforeObs, jumpObs Observation, delta decimal.Deci
 		}
 	}
 	if reason == "" && delta.GreaterThanOrEqual(spikeIdleMinDelta) && !maxCompleted.IsZero() && jumpObs.At.Sub(maxCompleted) >= spikeIdleMinDuration {
+		beforeVal, _ := decimal.NewFromString(beforeObs.Used)
 		flatCount := 0
 		for _, wo := range windowObs {
-			if wo.At.After(maxCompleted) && wo.At.Before(jumpObs.At) && wo.Used == beforeObs.Used {
-				flatCount++
+			if wo.At.After(maxCompleted) && wo.At.Before(jumpObs.At) {
+				if woVal, wErr := decimal.NewFromString(wo.Used); wErr == nil && woVal.Equal(beforeVal) {
+					flatCount++
+				}
 			}
 		}
 		if flatCount >= spikeIdleMinFlatObs {
