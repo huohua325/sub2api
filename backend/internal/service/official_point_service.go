@@ -25,13 +25,31 @@ type OfficialPointService struct {
 	store      OfficialPointStore
 	grok       *GrokQuotaService
 	codexQuota *OpenAIQuotaService
+	notifier   SubscriptionAlertNotifier
 	now        func() time.Time
 
-	mu           sync.Mutex
-	probed       map[int64]time.Time
-	workerMu     sync.Mutex
-	workerCancel context.CancelFunc
-	workerDone   chan struct{}
+	mu               sync.Mutex
+	probed           map[int64]time.Time
+	alertedAnomalies map[int64]time.Time
+	workerMu         sync.Mutex
+	workerCancel     context.CancelFunc
+	workerDone       chan struct{}
+}
+
+func (s *OfficialPointService) SetAlertNotifier(notifier SubscriptionAlertNotifier) {
+	if s != nil {
+		s.notifier = notifier
+	}
+}
+
+func (s *OfficialPointService) NotifyGrok429(account *Account) {
+	if s != nil && s.grok != nil {
+		s.grok.Notify429ForTokenRefresh(account)
+	}
+}
+
+type codingMeterAnomalyReader interface {
+	ListCodingMeterAnomalies(ctx context.Context) (map[int64]CodingMeterAnomaly, error)
 }
 
 func NewOfficialPointService(settings *SettingService, store OfficialPointStore, grok *GrokQuotaService) *OfficialPointService {
@@ -322,10 +340,20 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 			byUser[reading.UserID][reading.Purpose] = codingQuotaResult(reading, budget.ForPurpose(reading.Purpose))
 		}
 		applyMonitorCapacityAccounts(view, readings, err)
+		var meterAnomalies map[int64]CodingMeterAnomaly
+		if reader, ok := s.store.(codingMeterAnomalyReader); ok {
+			if loaded, aErr := reader.ListCodingMeterAnomalies(ctx); aErr == nil {
+				meterAnomalies = loaded
+			}
+		}
 		for i := range view.Parents {
 			text := budget.ForPurpose(view.Parents[i].Purpose)
 			if text != "" {
 				view.Parents[i].PointBudget = &text
+			}
+			if anomaly, ok := meterAnomalies[view.Parents[i].AccountID]; ok {
+				copied := anomaly
+				view.Parents[i].MeterAnomaly = &copied
 			}
 		}
 		summaries := map[int64]map[string]CodingReservationSummary{}

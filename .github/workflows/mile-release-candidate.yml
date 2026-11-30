@@ -154,10 +154,12 @@ jobs:
           check-latest: false
           cache: true
           cache-dependency-path: backend/go.sum
-      - name: Run targeted gateway, auth, and upstream service tests
+      - name: Run targeted gateway, auth, quota-guard, and upstream service tests
         working-directory: backend
         run: |
-          go test -race -tags unit ./internal/pkg/t3gateway ./internal/server ./internal/server/routes ./internal/service -run 'TestGateway|TestNativeT3|TestDevelopmentWorkspaceAdminSession|TestFilterGrokFreeQuotaAccounts|TestOpenAIAccountSchedulerLoadBalanceAppliesGrokFreeQuotaGate|TestGrokFreeQuotaGateIsSchedulerOnlyAdminPathUnfiltered|TestSweepGrokFreeQuotaGateCacheDropsStaleEntries|TestResolveGrokFreeQuotaGateSettings|TestIsExplicitGrokFreeOAuthAccount|TestClassifyUpstreamTransportError' -count=1
+          go test -race ./internal/quotaudit/... -count=1
+          go test -race ./internal/handler/admin -run 'TestPurposeAdjust|TestParentSubscription|TestParentQuotaAudit' -count=1
+          go test -race -tags unit ./internal/pkg/t3gateway ./internal/server ./internal/server/routes ./internal/service -run 'TestGateway|TestNativeT3|TestDevelopmentWorkspaceAdminSession|TestFilterGrokFreeQuotaAccounts|TestOpenAIAccountSchedulerLoadBalanceAppliesGrokFreeQuotaGate|TestGrokFreeQuotaGateIsSchedulerOnlyAdminPathUnfiltered|TestSweepGrokFreeQuotaGateCacheDropsStaleEntries|TestResolveGrokFreeQuotaGateSettings|TestIsExplicitGrokFreeOAuthAccount|TestClassifyUpstreamTransportError|TestEvaluateGrokSubscriptionGuard|TestGrok429|TestResyncParentSubscription|TestParentQuotaAudit|TestUsageMonitor|TestGrokQuota' -count=1
       - name: Build immutable Linux/amd64 embedded binary
         working-directory: backend
         run: |

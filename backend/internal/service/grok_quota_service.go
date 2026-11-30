@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -58,6 +59,118 @@ type GrokQuotaService struct {
 	settingService *SettingService
 	cfg            *config.Config
 	probeFlight    singleflight.Group
+	notifier       SubscriptionAlertNotifier
+	oauthService   GrokOAuthTokenService
+	refresh429Gate grok429RefreshGate
+}
+
+func (s *GrokQuotaService) SetAlertNotifier(notifier SubscriptionAlertNotifier) {
+	if s != nil {
+		s.notifier = notifier
+	}
+}
+
+func (s *GrokQuotaService) SetOAuthService(oauthService GrokOAuthTokenService) {
+	if s != nil {
+		s.oauthService = oauthService
+	}
+}
+
+// Notify429ForTokenRefresh schedules at most one background OAuth token refresh
+// per cooldown window when a Grok OAuth account returns HTTP 429. If a renewed
+// subscription was cached behind a stale JWT, refreshing immediately mints the
+// new tier claim and clears the transient cooldown.
+func (s *GrokQuotaService) Notify429ForTokenRefresh(account *Account) {
+	if s == nil || account == nil || account.ID <= 0 || !isGrokOAuthAccount(account) || s.oauthService == nil || s.accountRepo == nil {
+		return
+	}
+	if !s.refresh429Gate.Allow(account.ID, time.Now()) {
+		return
+	}
+	accountID := account.ID
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), grokQuotaUpstreamTimeout)
+		defer cancel()
+		fresh, err := s.accountRepo.GetByID(bgCtx, accountID)
+		if err != nil || fresh == nil || !isGrokOAuthAccount(fresh) || strings.TrimSpace(fresh.GetGrokRefreshToken()) == "" {
+			return
+		}
+		prevTier := NormalizeSubscriptionTier(fresh.GetCredential("subscription_tier"))
+		tokenInfo, err := s.oauthService.RefreshAccountToken(bgCtx, fresh)
+		if err != nil || tokenInfo == nil {
+			slog.Warn("grok_429_auto_refresh_failed", "account_id", accountID, "error", err)
+			return
+		}
+		newCreds := s.oauthService.BuildAccountCredentials(tokenInfo)
+		newCreds = MergeCredentials(fresh.Credentials, newCreds)
+		if baseURL := strings.TrimSpace(fresh.GetCredential("base_url")); baseURL != "" {
+			newCreds["base_url"] = baseURL
+		}
+		if err := persistAccountCredentials(bgCtx, s.accountRepo, fresh, newCreds); err != nil {
+			slog.Warn("grok_429_auto_refresh_persist_failed", "account_id", accountID, "error", err)
+			return
+		}
+		newTier := NormalizeSubscriptionTier(fresh.GetCredential("subscription_tier"))
+		extraUpdates := map[string]any{}
+		s.applySubscriptionGuardUpdates(bgCtx, fresh, newTier, nil, nil, extraUpdates)
+		if len(extraUpdates) > 0 {
+			_ = s.accountRepo.UpdateExtra(bgCtx, accountID, extraUpdates)
+		}
+		if newTier != "" && newTier != prevTier {
+			slog.Info("grok_429_auto_refresh_tier_changed",
+				"account_id", accountID,
+				"previous_tier", prevTier,
+				"new_tier", newTier,
+			)
+			if GrokSubscriptionTierRank(newTier) >= 2 && GrokSubscriptionTierRank(prevTier) < 2 {
+				_ = s.accountRepo.ClearRateLimit(bgCtx, accountID)
+			}
+		}
+	}()
+}
+
+func (s *GrokQuotaService) applySubscriptionGuardUpdates(
+	ctx context.Context,
+	account *Account,
+	observedTier string,
+	monthlyLimitCents *float64,
+	usagePercent *float64,
+	updates map[string]any,
+) {
+	if account == nil || updates == nil {
+		return
+	}
+	tier := NormalizeSubscriptionTier(observedTier)
+	if tier == "" {
+		tier = NormalizeSubscriptionTier(account.GetCredential("subscription_tier"))
+	}
+	if tier != "" {
+		updates["subscription_tier"] = tier
+	}
+	prevGuard := ParseSubscriptionGuardState(account.Extra)
+	nextGuard, downgraded, shouldAlert := EvaluateGrokSubscriptionGuard(prevGuard, tier, monthlyLimitCents, usagePercent, time.Now())
+	updates[SubscriptionGuardExtraKey] = nextGuard
+	if downgraded {
+		slog.Warn("grok_subscription_downgrade_detected",
+			"account_id", account.ID,
+			"account_name", account.Name,
+			"last_paid_tier", nextGuard.LastPaidTier,
+			"current_tier", nextGuard.CurrentTier,
+			"reason", nextGuard.DowngradeReason,
+		)
+	}
+	if shouldAlert && s.notifier != nil {
+		accountID := account.ID
+		accountName := account.Name
+		platform := account.Platform
+		detail := fmt.Sprintf("检测到订阅等级或额度上限异常降级：%s（原付费档位：%s，当前观测档位：%s）。系统已启用异常跳点保护，请核查母账号订阅状态。",
+			nextGuard.DowngradeReason, nextGuard.LastPaidTier, nextGuard.CurrentTier)
+		go func() {
+			alertCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			s.notifier.NotifySubscriptionAnomaly(alertCtx, accountID, accountName, platform, "母账号订阅异常降级告警 / Subscription Downgrade Alert", detail)
+		}()
+	}
 }
 
 func NewGrokQuotaService(
@@ -218,6 +331,7 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 		Persisted:       persisted,
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
+		s.Notify429ForTokenRefresh(account)
 		return result, nil
 	}
 	if resp.StatusCode >= 400 {
@@ -320,9 +434,11 @@ func (s *GrokQuotaService) probeBilling(ctx context.Context, accountID int64) (*
 	billing.WeeklyStatusCode = weekly.status
 	billing.MonthlyStatusCode = monthly.status
 	billing = xai.StampBillingSummary(billing, statusCode, "billing_probe")
-	persistErr := s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
+	extraUpdates := map[string]any{
 		grokBillingExtraKey: billing,
-	})
+	}
+	s.applySubscriptionGuardUpdates(ctx, account, account.GetCredential("subscription_tier"), billing.MonthlyLimitCents, billing.UsagePercent, extraUpdates)
+	persistErr := s.accountRepo.UpdateExtra(ctx, account.ID, extraUpdates)
 	if persistErr != nil {
 		slog.Warn("grok_billing_persist_failed", "account_id", account.ID, "error", persistErr)
 	}

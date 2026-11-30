@@ -730,6 +730,10 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	admin.GET("/usage-monitor/adjustments", h.Admin.UsageMonitor.ListAdjustments)
 	admin.GET("/usage-monitor/codex-resets", h.Admin.UsageMonitor.ListCodingResets)
 	admin.POST("/usage-monitor/codex-resets", h.Admin.UsageMonitor.ConfirmCodingReset)
+	monitorParents := admin.Group("/usage-monitor/parents", middleware.AdminOnly())
+	monitorParents.POST("/:id/resync-subscription", h.Admin.UsageMonitor.ResyncParentSubscription)
+	monitorParents.POST("/:id/quota-audit/preview", h.Admin.UsageMonitor.PreviewParentQuotaAudit)
+	monitorParents.POST("/:id/quota-audit/apply", h.Admin.UsageMonitor.ApplyParentQuotaAudit)
 	usage := admin.Group("/usage")
 	{
 		usage.GET("/weekly-export/weeks", h.Admin.WeeklyExport.Weeks)

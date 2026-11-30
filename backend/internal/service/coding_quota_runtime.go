@@ -250,7 +250,56 @@ func (s *OfficialPointService) reconcileLedger(ctx context.Context, ledger Codin
 	if err := ledger.ReconcileCodingQuota(ctx, now.Add(-30*time.Second)); err != nil {
 		return err
 	}
+	s.notifyNewMeterAnomalies(ctx, rows)
 	return nil
+}
+
+func (s *OfficialPointService) notifyNewMeterAnomalies(ctx context.Context, rows []UsageMonitorParentRow) {
+	if s == nil || s.notifier == nil || s.store == nil {
+		return
+	}
+	reader, ok := s.store.(codingMeterAnomalyReader)
+	if !ok {
+		return
+	}
+	anomalies, err := reader.ListCodingMeterAnomalies(ctx)
+	if err != nil || len(anomalies) == 0 {
+		return
+	}
+	names := make(map[int64]UsageMonitorParentRow, len(rows))
+	for _, r := range rows {
+		names[r.ID] = r
+	}
+	for accountID, anomaly := range anomalies {
+		s.mu.Lock()
+		if s.alertedAnomalies == nil {
+			s.alertedAnomalies = make(map[int64]time.Time)
+		}
+		prev, seen := s.alertedAnomalies[accountID]
+		if seen && !anomaly.ObservedAt.After(prev) {
+			s.mu.Unlock()
+			continue
+		}
+		s.alertedAnomalies[accountID] = anomaly.ObservedAt
+		s.mu.Unlock()
+
+		row := names[accountID]
+		name := row.Name
+		if name == "" {
+			name = fmt.Sprintf("Account #%d", accountID)
+		}
+		platform := row.Platform
+		if platform == "" {
+			platform = anomaly.Purpose
+		}
+		detail := fmt.Sprintf("已拦截非消费型读数骤跳（%s）：官方读数从 %s%% 跳至 %s%%（+%s%%），涉及 %d 条待结算请求已转入 unmetered 避免误扣并冻结单价标定。",
+			anomaly.Reason, anomaly.BeforeUsed, anomaly.AfterUsed, anomaly.Delta, anomaly.PendingCount)
+		go func(id int64, nm, plat, msg string) {
+			alertCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			s.notifier.NotifySubscriptionAnomaly(alertCtx, id, nm, plat, "母账号用量骤跳熔断告警 / Quota Spike Circuit Breaker", msg)
+		}(accountID, name, platform, detail)
+	}
 }
 
 // SetCodexQuota enables a read-only billing endpoint for idle/exhausted pools.

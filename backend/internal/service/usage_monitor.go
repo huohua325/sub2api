@@ -57,7 +57,10 @@ type UsageMonitorParent struct {
 	Oversubscribe            UsageMonitorOversubscribe `json:"oversubscribe"`
 	// Inactive means new requests are not scheduled here. The current official
 	// window still counts toward each person's points until that window ends.
-	Inactive bool `json:"inactive,omitempty"`
+	Inactive          bool                `json:"inactive,omitempty"`
+	SubscriptionTier  string              `json:"subscription_tier,omitempty"`
+	SubscriptionAlert *SubscriptionAlert  `json:"subscription_alert,omitempty"`
+	MeterAnomaly      *CodingMeterAnomaly `json:"meter_anomaly,omitempty"`
 }
 
 // UsageMonitorParentUser is one live user's gateway cost inside a parent window.
@@ -149,8 +152,11 @@ type UsageMonitorParentRow struct {
 	GrokWeeklyUpdatedAt    *string
 	GrokUpdatedAt          *string
 	GrokFetchedAt          *string
-	Schedulable            bool
-	CodexLocalResetAt      *string
+	Schedulable           bool
+	CodexLocalResetAt     *string
+	CredSubscriptionTier  *string
+	ExtraSubscriptionTier *string
+	SubscriptionGuardJSON *string
 }
 
 // UsageMonitorStamp is the latest stamped usage row for one parent.
@@ -238,6 +244,7 @@ type UsageMonitorService struct {
 	store              UsageMonitorStore
 	now                func() time.Time
 	points             *OfficialPointService
+	parentResync       *ParentResyncDeps
 	apiFallbackPreview func(context.Context, *APIFallbackPolicy) (*APIFallbackPreview, error)
 }
 
@@ -413,6 +420,8 @@ func assembleMonitorParent(row UsageMonitorParentRow, decision windowDecision, s
 		WalletRemainingYuan:  formatTrimmed(walletRemain[purpose]),
 		Oversubscribe:        UsageMonitorOversubscribe{},
 		Inactive:             !row.Schedulable,
+		SubscriptionTier:     parentSubscriptionTier(row),
+		SubscriptionAlert:    parentSubscriptionAlert(row),
 	}
 	if !decision.HasWindow {
 		return parent, nil
@@ -795,6 +804,35 @@ func parseOptionalTime(value *string) *time.Time {
 		return nil
 	}
 	return &parsed
+}
+
+func parentSubscriptionTier(row UsageMonitorParentRow) string {
+	if row.CredSubscriptionTier != nil {
+		if tier := NormalizeSubscriptionTier(*row.CredSubscriptionTier); tier != "" {
+			return tier
+		}
+	}
+	if row.ExtraSubscriptionTier != nil {
+		if tier := NormalizeSubscriptionTier(*row.ExtraSubscriptionTier); tier != "" {
+			return tier
+		}
+	}
+	if row.GrokPlan != nil {
+		if tier := NormalizeSubscriptionTier(*row.GrokPlan); tier != "" {
+			return tier
+		}
+	}
+	return ""
+}
+
+func parentSubscriptionAlert(row UsageMonitorParentRow) *SubscriptionAlert {
+	if row.SubscriptionGuardJSON == nil || strings.TrimSpace(*row.SubscriptionGuardJSON) == "" {
+		return nil
+	}
+	state := ParseSubscriptionGuardState(map[string]any{
+		SubscriptionGuardExtraKey: *row.SubscriptionGuardJSON,
+	})
+	return state.ToSubscriptionAlert()
 }
 
 func monitorPurpose(platform string) string {

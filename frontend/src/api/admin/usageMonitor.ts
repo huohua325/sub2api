@@ -26,11 +26,40 @@ export interface UsageMonitorParentUser {
   ledger_status?: 'current' | 'pending' | 'partial' | 'error'
 }
 
+export interface CodingMeterAnomaly {
+  kind: string
+  reason: string
+  account_id: number
+  purpose: string
+  before_used: string
+  after_used: string
+  delta: string
+  pending_count: number
+  pending_weight?: string
+  baseline_rate?: string
+  implied_rate?: string
+  flat_observations_after_last_request?: number
+  idle_seconds?: number
+  observed_at: string
+  window_end: string
+}
+
+export interface SubscriptionAlert {
+  last_paid_tier?: string
+  current_tier?: string
+  downgraded_at?: string
+  downgrade_reason?: string
+  last_resynced_at?: string
+}
+
 export interface UsageMonitorParent {
   account_id: number
   name: string
   platform: string
   purpose: string
+  subscription_tier?: string
+  subscription_alert?: SubscriptionAlert | null
+  meter_anomaly?: CodingMeterAnomaly | null
   official_used_percent: string | null
   official_remaining_percent: string | null
   official_reset_at: string | null
@@ -234,4 +263,150 @@ export interface CodingReservationPage { items: CodingReservation[]; next_cursor
 export async function listCodingReservations(params: {user_id?:number;purpose?:string;state?:string;limit?:number;before?:string}):Promise<CodingReservationPage> {
  const {data}=await apiClient.get<CodingReservationPage>('/admin/usage-monitor/requests',{params})
  return data
+}
+
+export interface CodingMeterBaselineResetResult {
+  account_id: number
+  purpose: string
+  meter_existed: boolean
+  previous_used?: string
+  previous_rate?: string
+  new_used: string
+  window_end?: string | null
+  calibration_started_at: string
+  unmetered_pending: number
+}
+
+export interface ResyncParentSubscriptionRequest {
+  note: string
+  confirm: true
+  reset_meter?: boolean
+}
+
+export interface ResyncParentSubscriptionResult {
+  account_id: number
+  account_name: string
+  platform: string
+  purpose: string
+  previous_tier?: string
+  current_tier?: string
+  token_refreshed: boolean
+  rate_limit_cleared: boolean
+  probe_status_code?: number
+  probe_source?: string
+  probe_error?: string
+  meter_reset?: CodingMeterBaselineResetResult | null
+  resynced_at: string
+}
+
+export interface CodingQuotaAuditObservation {
+  id: number
+  account_id: number
+  purpose: string
+  window_end: string
+  observed_at: string
+  used: string
+  source: string
+  processed: boolean
+}
+
+export interface CodingQuotaAuditEntry {
+  request_id: number
+  user_id: number
+  purpose: string
+  before_points: string
+  delta: string
+}
+
+export interface CodingQuotaAuditEpisode {
+  id: string
+  reason?: string
+  high: CodingQuotaAuditObservation
+  drop: CodingQuotaAuditObservation
+  recovery: CodingQuotaAuditObservation
+  credit: string
+  entries: CodingQuotaAuditEntry[]
+}
+
+export interface CodingQuotaAuditFinding {
+  observation_id: number
+  reason: string
+}
+
+export interface CodingQuotaAuditPlan {
+  algorithm: string
+  account_id: number
+  from: string
+  to: string
+  episodes: CodingQuotaAuditEpisode[]
+  review: CodingQuotaAuditFinding[]
+}
+
+export interface CodingQuotaAuditPreviewRequest {
+  from?: string
+  to?: string
+  days?: number
+  mode?: 'recovery' | 'spike' | 'all'
+}
+
+export interface CodingQuotaAuditPreviewResult {
+  mode: string
+  digest: string
+  plan: CodingQuotaAuditPlan
+  episode_count: number
+  entry_count: number
+  already_corrected_count: number
+  pending_entry_count: number
+  finding_count: number
+  total_credit: string
+  pending_credit: string
+}
+
+export interface CodingQuotaAuditApplyRequest {
+  from: string
+  to: string
+  mode: string
+  digest: string
+  note: string
+  confirm: true
+}
+
+export interface CodingQuotaAuditApplyResult {
+  mode: string
+  digest: string
+  inserted_count: number
+  episode_count: number
+}
+
+export async function resyncParentSubscription(
+  accountId: number,
+  body: ResyncParentSubscriptionRequest,
+): Promise<ResyncParentSubscriptionResult> {
+  const { data } = await apiClient.post<ResyncParentSubscriptionResult>(
+    `/admin/usage-monitor/parents/${accountId}/resync-subscription`,
+    body,
+  )
+  return data
+}
+
+export async function previewParentQuotaAudit(
+  accountId: number,
+  body: CodingQuotaAuditPreviewRequest = {},
+): Promise<CodingQuotaAuditPreviewResult> {
+  const { data } = await apiClient.post<CodingQuotaAuditPreviewResult>(
+    `/admin/usage-monitor/parents/${accountId}/quota-audit/preview`,
+    body,
+  )
+  return data
+}
+
+export async function applyParentQuotaAudit(
+  accountId: number,
+  body: CodingQuotaAuditApplyRequest,
+): Promise<CodingQuotaAuditApplyResult> {
+  const { data } = await apiClient.post<CodingQuotaAuditApplyResult>(
+    `/admin/usage-monitor/parents/${accountId}/quota-audit/apply`,
+    body,
+  )
+  return data
 }

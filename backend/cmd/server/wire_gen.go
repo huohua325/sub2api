@@ -267,7 +267,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	weeklyUsageExportHandler := admin.NewWeeklyUsageExportHandler(weeklyUsageExportService)
 	usageMonitorRepository := repository.NewUsageMonitorRepository(db)
 	usageMonitorService := service.NewUsageMonitorService(usageMonitorRepository)
-	officialPointService := provideCodingPoints(settingService, usageMonitorRepository, grokQuotaService, openAIQuotaService, openAIGatewayService, gatewayService, userHandler, usageMonitorService, apiKeyService)
+	officialPointService := provideCodingPoints(settingService, usageMonitorRepository, grokQuotaService, openAIQuotaService, openAIGatewayService, gatewayService, userHandler, usageMonitorService, apiKeyService, accountRepository, rateLimitService, grokOAuthService, openAIOAuthService, balanceNotifyService)
 	usageMonitorHandler := admin.NewUsageMonitorHandler(usageMonitorService)
 	userAttributeHandler := admin.NewUserAttributeHandler(userAttributeService)
 	errorPassthroughRepository := repository.NewErrorPassthroughRepository(client)

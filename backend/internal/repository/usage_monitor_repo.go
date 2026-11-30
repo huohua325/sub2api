@@ -49,7 +49,10 @@ func (r *UsageMonitorRepository) ListOfficialParents(ctx context.Context) ([]ser
 		       a.extra#>>'{grok_billing_snapshot,updated_at}',
 		       a.extra#>>'{grok_billing_snapshot,fetched_at}',
 		       a.schedulable,
-		       a.extra->>'codex_local_reset_at'
+		       a.extra->>'codex_local_reset_at',
+		       NULLIF(a.credentials->>'subscription_tier', ''),
+		       NULLIF(a.extra->>'subscription_tier', ''),
+		       (a.extra->'subscription_guard')::text
 		FROM accounts a
 		WHERE a.deleted_at IS NULL
 		  AND a.parent_account_id IS NULL
@@ -66,12 +69,14 @@ func (r *UsageMonitorRepository) ListOfficialParents(ctx context.Context) ([]ser
 		var codexUsed, codexReset, codexUpdated, codexMinutes, codexAfter sql.NullString
 		var grokPercent, grokStart, grokEnd, grokType, grokPlan sql.NullString
 		var grokWeekly, grokUpdated, grokFetched sql.NullString
+		var credTier, extraTier, guardJSON sql.NullString
 		if err := rows.Scan(
 			&row.ID, &row.Name, &row.Platform,
 			&codexUsed, &codexReset, &codexUpdated, &codexMinutes, &codexAfter,
 			&grokPercent, &grokStart, &grokEnd, &grokType, &grokPlan,
 			&grokWeekly, &grokUpdated, &grokFetched,
 			&row.Schedulable, &row.CodexLocalResetAt,
+			&credTier, &extraTier, &guardJSON,
 		); err != nil {
 			return nil, err
 		}
@@ -88,6 +93,9 @@ func (r *UsageMonitorRepository) ListOfficialParents(ctx context.Context) ([]ser
 		row.GrokWeeklyUpdatedAt = nullStringFromSQL(grokWeekly)
 		row.GrokUpdatedAt = nullStringFromSQL(grokUpdated)
 		row.GrokFetchedAt = nullStringFromSQL(grokFetched)
+		row.CredSubscriptionTier = nullStringFromSQL(credTier)
+		row.ExtraSubscriptionTier = nullStringFromSQL(extraTier)
+		row.SubscriptionGuardJSON = nullStringFromSQL(guardJSON)
 		out = append(out, row)
 	}
 	return out, rows.Err()

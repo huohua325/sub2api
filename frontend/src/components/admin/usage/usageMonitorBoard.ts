@@ -23,7 +23,12 @@ export type AttentionItem =
       accountId: number
       name: string
       percent: string | null
-      reason: 'missing' | 'high'
+      reason: 'missing' | 'high' | 'downgrade' | 'spike'
+      fromTier?: string
+      toTier?: string
+      beforeUsed?: string
+      afterUsed?: string
+      pendingCount?: number
     }
 
 export function readDecimal(value: string | null | undefined): number | null {
@@ -122,6 +127,33 @@ export function attentionItems(
   }
   for (const parent of parents) {
     if (parent.inactive) continue
+    if (parent.subscription_alert) {
+      items.push({
+        id: `account-${parent.account_id}-downgrade`,
+        tone: 'over',
+        kind: 'account',
+        accountId: parent.account_id,
+        name: parent.name,
+        percent: parent.official_used_percent,
+        reason: 'downgrade',
+        fromTier: parent.subscription_alert.last_paid_tier || '-',
+        toTier: parent.subscription_alert.current_tier || '-',
+      })
+    }
+    if (parent.meter_anomaly) {
+      items.push({
+        id: `account-${parent.account_id}-spike`,
+        tone: 'over',
+        kind: 'account',
+        accountId: parent.account_id,
+        name: parent.name,
+        percent: parent.official_used_percent,
+        reason: 'spike',
+        beforeUsed: parent.meter_anomaly.before_used,
+        afterUsed: parent.meter_anomaly.after_used,
+        pendingCount: parent.meter_anomaly.pending_count,
+      })
+    }
     if (parent.official_used_percent == null) {
       items.push({
         id: `account-${parent.account_id}-missing`,

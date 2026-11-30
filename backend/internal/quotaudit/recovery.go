@@ -66,9 +66,10 @@ type Entry struct {
 	Original  Request `json:"original_request"`
 }
 
-// Episode preserves the actual three readings and exact affected request rows.
+// Episode preserves the actual readings and exact affected request rows.
 type Episode struct {
 	ID       string      `json:"id"`
+	Reason   string      `json:"reason,omitempty"`
 	High     Observation `json:"high"`
 	Drop     Observation `json:"drop"`
 	Recovery Observation `json:"recovery"`

@@ -112,6 +112,44 @@ describe('usage monitor board', () => {
     expect(quiet.map((item) => item.id)).toEqual([])
   })
 
+  it('surfaces parent subscription downgrade and spike circuit-breaker alerts at top urgency', () => {
+    const items = attentionItems(
+      [
+        parent({
+          account_id: 14,
+          name: 'Grok Build milelab',
+          official_used_percent: '100',
+          subscription_alert: {
+            last_paid_tier: 'supergrok_heavy',
+            current_tier: 'free',
+            downgraded_at: '2026-11-29T10:41:25Z',
+            downgrade_reason: 'tier_downgraded: supergrok_heavy -> free',
+          },
+          meter_anomaly: {
+            kind: 'subscription_spike_guard',
+            reason: 'rate_explosion',
+            account_id: 14,
+            purpose: 'grok',
+            before_used: '4.0000',
+            after_used: '100.0000',
+            delta: '96.0000',
+            pending_count: 24,
+            observed_at: '2026-11-29T10:41:25Z',
+            window_end: '2026-12-04T08:00:00Z',
+          },
+        }),
+      ],
+      [user()],
+    )
+    expect(items.map((item) => item.id)).toEqual([
+      'account-14-downgrade',
+      'account-14-spike',
+      'account-14-high',
+    ])
+    expect(items[0]).toMatchObject({ tone: 'over', reason: 'downgrade', fromTier: 'supergrok_heavy', toTier: 'free' })
+    expect(items[1]).toMatchObject({ tone: 'over', reason: 'spike', beforeUsed: '4.0000', afterUsed: '100.0000', pendingCount: 24 })
+  })
+
   it('uses the personal ledger deadline even when all parent resets match', () => {
     const parents = [
       parent({ official_reset_at: '2026-10-29T10:00:00Z' }),

@@ -45,7 +45,7 @@
           :now="nowTick"
           @adjust="openAdjust"
         />
-        <UsageMonitorParents :parents="parents" :users="users" :changed-keys="changedKeys" :now="nowTick" />
+        <UsageMonitorParents :parents="parents" :users="users" :changed-keys="changedKeys" :now="nowTick" @changed="reload" />
         <UsageMonitorRecent :items="recent" :users="users" :parents="parents" :error="recentError" />
       </template>
       <p v-if="auditError" class="text-sm text-red-600 dark:text-red-400">{{ auditError }}</p>

@@ -52,8 +52,63 @@ func readCodingAuditSnapshot(ctx context.Context, tx *sql.Tx, account int64, fro
 	return s, err
 }
 
+// PreviewCodingQuotaAudit returns a consistent read-only plan and its pinned
+// SHA-256 digest for the selected mode ("recovery", "spike", or "all").
+func (r *UsageMonitorRepository) PreviewCodingQuotaAudit(ctx context.Context, account int64, from, to time.Time, mode string) (quotaudit.Plan, string, error) {
+	snapshot, err := r.CodingQuotaAuditSnapshot(ctx, account, from, to)
+	if err != nil {
+		return quotaudit.Plan{}, "", err
+	}
+	plan, err := quotaudit.BuildForMode(snapshot, mode)
+	if err != nil {
+		return quotaudit.Plan{}, "", err
+	}
+	return plan, quotaudit.Digest(plan), nil
+}
+
+// ListCorrectedCodingRequestIDs returns the subset of request row IDs that
+// already have an append-only row in coding_quota_corrections.
+func (r *UsageMonitorRepository) ListCorrectedCodingRequestIDs(ctx context.Context, requestIDs []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool)
+	if len(requestIDs) == 0 {
+		return out, nil
+	}
+	if err := r.ready(); err != nil {
+		return nil, err
+	}
+	rawIDs, err := json.Marshal(requestIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT request_row_id
+ FROM coding_quota_corrections
+ WHERE request_row_id IN (SELECT jsonb_array_elements_text($1::jsonb)::bigint)`, string(rawIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // ApplyCodingQuotaAudit accepts only a pinned plan reproduced from current data.
 func (r *UsageMonitorRepository) ApplyCodingQuotaAudit(ctx context.Context, plan quotaudit.Plan, digest, actor, note string) (int, error) {
+	return r.ApplyCodingQuotaAuditMode(ctx, plan, digest, actor, note, quotaudit.ModeRecovery)
+}
+
+// ApplyCodingQuotaAuditMode verifies a pinned plan for the given mode under the
+// parent meter lock and appends idempotent reconciliation/correction entries.
+func (r *UsageMonitorRepository) ApplyCodingQuotaAuditMode(ctx context.Context, plan quotaudit.Plan, digest, actor, note, mode string) (int, error) {
+	normalizedMode, err := quotaudit.NormalizeMode(mode)
+	if err != nil {
+		return 0, err
+	}
 	if len(digest) != 64 || quotaudit.Digest(plan) != digest || strings.TrimSpace(actor) == "" || len(actor) > 128 || strings.TrimSpace(note) == "" || len(note) > 2000 {
 		return 0, fmt.Errorf("a pinned plan, operator identity and reason are required")
 	}
@@ -69,7 +124,7 @@ func (r *UsageMonitorRepository) ApplyCodingQuotaAudit(ctx context.Context, plan
 	if err != nil {
 		return 0, err
 	}
-	fresh, err := quotaudit.Build(snapshot)
+	fresh, err := quotaudit.BuildForMode(snapshot, normalizedMode)
 	if err != nil {
 		return 0, err
 	}

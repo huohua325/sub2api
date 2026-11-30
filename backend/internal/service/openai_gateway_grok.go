@@ -1673,6 +1673,9 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.
 	// rate-limit state when the observed window is exhausted.
 	if installRateLimit && hasActiveLimit && !account.IsPoolMode() {
 		s.rateLimitGrok(stateCtx, account, resetAt)
+		if snapshot.StatusCode == http.StatusTooManyRequests && s.codingPoints != nil {
+			s.codingPoints.NotifyGrok429(account)
+		}
 	} else if recovery {
 		clearGrokRateLimitAfterRecovery(stateCtx, s.accountRepo, account)
 	}

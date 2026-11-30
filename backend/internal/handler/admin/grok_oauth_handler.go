@@ -207,9 +207,33 @@ func (h *GrokOAuthHandler) RefreshAccountToken(c *gin.Context) {
 	if baseURL := strings.TrimSpace(account.GetCredential("base_url")); baseURL != "" {
 		newCredentials["base_url"] = baseURL
 	}
-	updatedAccount, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
+	extraUpdates := map[string]any{}
+	if refreshedTier, ok := newCredentials["subscription_tier"].(string); ok && strings.TrimSpace(refreshedTier) != "" {
+		normalizedTier := service.NormalizeSubscriptionTier(refreshedTier)
+		extraUpdates["subscription_tier"] = normalizedTier
+		nextGuard, _, _ := service.EvaluateGrokSubscriptionGuard(
+			service.ParseSubscriptionGuardState(account.Extra),
+			normalizedTier,
+			nil,
+			nil,
+			time.Now(),
+		)
+		extraUpdates[service.SubscriptionGuardExtraKey] = nextGuard
+	}
+	input := &service.UpdateAccountInput{
 		Credentials: newCredentials,
-	})
+	}
+	if len(extraUpdates) > 0 {
+		mergedExtra := make(map[string]any, len(account.Extra)+len(extraUpdates))
+		for k, v := range account.Extra {
+			mergedExtra[k] = v
+		}
+		for k, v := range extraUpdates {
+			mergedExtra[k] = v
+		}
+		input.Extra = mergedExtra
+	}
+	updatedAccount, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, input)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

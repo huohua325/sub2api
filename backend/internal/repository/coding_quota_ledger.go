@@ -169,10 +169,11 @@ func recordCodingQuotaCharge(ctx context.Context, tx *sql.Tx, cmd *service.Usage
 }
 
 type codingMeter struct {
-	AccountID  int64
-	WindowEnd  time.Time
-	ObservedAt time.Time
-	Used       decimal.Decimal
+	AccountID       int64
+	WindowEnd       time.Time
+	ObservedAt      time.Time
+	Used            decimal.Decimal
+	PointsPerWeight *decimal.Decimal
 }
 
 func lockCodingMeter(ctx context.Context, tx *sql.Tx, accountID int64) error {
@@ -232,7 +233,13 @@ func (r *UsageMonitorRepository) reconcileCodingObservation(ctx context.Context,
 	}
 	var m codingMeter
 	var used string
-	err = tx.QueryRowContext(ctx, `SELECT account_id,window_end,observed_at,used::text FROM coding_quota_meters WHERE account_id=$1 FOR UPDATE`, v.AccountID).Scan(&m.AccountID, &m.WindowEnd, &m.ObservedAt, &used)
+	var rateText sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT account_id,window_end,observed_at,used::text,points_per_weight::text FROM coding_quota_meters WHERE account_id=$1 FOR UPDATE`, v.AccountID).Scan(&m.AccountID, &m.WindowEnd, &m.ObservedAt, &used, &rateText)
+	if rateText.Valid {
+		if parsedRate, rErr := decimal.NewFromString(rateText.String); rErr == nil && parsedRate.IsPositive() {
+			m.PointsPerWeight = &parsedRate
+		}
+	}
 	p, parseErr := decimal.NewFromString(v.Used)
 	if parseErr != nil {
 		return parseErr
@@ -313,7 +320,7 @@ func (r *UsageMonitorRepository) reconcileCodingObservation(ctx context.Context,
 }
 
 func settleCodingIncrement(ctx context.Context, tx *sql.Tx, v service.OfficialQuotaObservation, m codingMeter, delta decimal.Decimal) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,weight::text FROM coding_quota_requests WHERE account_id=$1 AND metering_source='subscription' AND state='pending'
+	rows, err := tx.QueryContext(ctx, `SELECT id,weight::text,completed_at FROM coding_quota_requests WHERE account_id=$1 AND metering_source='subscription' AND state='pending'
  AND completed_at>$2 AND completed_at<=$3 AND (official_window_end IS NULL OR ABS(EXTRACT(EPOCH FROM(official_window_end-$4::timestamptz)))<=300)
  AND started_at>=COALESCE((SELECT calibration_started_at FROM coding_quota_meters WHERE account_id=$1),'-infinity'::timestamptz)
  ORDER BY id FOR UPDATE`, v.AccountID, m.ObservedAt, v.ObservedAt, v.WindowEnd)
@@ -321,11 +328,20 @@ func settleCodingIncrement(ctx context.Context, tx *sql.Tx, v service.OfficialQu
 		return err
 	}
 	var requests []service.PointAllocation
+	totalWeight := decimal.Zero
+	var maxCompletedAt time.Time
 	for rows.Next() {
 		var req service.PointAllocation
-		if err := rows.Scan(&req.ID, &req.Weight); err != nil {
+		var completedAt time.Time
+		if err := rows.Scan(&req.ID, &req.Weight, &completedAt); err != nil {
 			_ = rows.Close()
 			return err
+		}
+		if w, wErr := decimal.NewFromString(req.Weight); wErr == nil && w.IsPositive() {
+			totalWeight = totalWeight.Add(w)
+		}
+		if completedAt.After(maxCompletedAt) {
+			maxCompletedAt = completedAt
 		}
 		requests = append(requests, req)
 	}
@@ -333,6 +349,23 @@ func settleCodingIncrement(ctx context.Context, tx *sql.Tx, v service.OfficialQu
 	_ = rows.Close()
 	if err != nil {
 		return err
+	}
+	if spikeEvidence, blocked, spikeErr := detectCodingSpikeAnomaly(ctx, tx, v, m, delta, len(requests), totalWeight, maxCompletedAt); spikeErr != nil {
+		return spikeErr
+	} else if blocked {
+		// Circuit breaker: never allocate a non-consumption plan-downgrade jump onto
+		// pending student requests, and preserve points_per_weight without poisoning.
+		if _, err = tx.ExecContext(ctx, `UPDATE coding_quota_meters SET window_end=$2,observed_at=$3,used=$4,
+ anomaly_at=$3,anomaly_evidence=$5::jsonb,updated_at=NOW() WHERE account_id=$1`,
+			v.AccountID, v.WindowEnd, v.ObservedAt, v.Used, string(spikeEvidence)); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE coding_quota_requests SET state='unmetered',updated_at=NOW()
+ WHERE account_id=$1 AND metering_source='subscription' AND state='pending' AND completed_at<=$2`,
+			v.AccountID, v.ObservedAt); err != nil {
+			return err
+		}
+		return nil
 	}
 	allocations, err := service.AllocateOfficialIncrement(delta.String(), requests)
 	if err != nil {
@@ -415,7 +448,10 @@ func (r *UsageMonitorRepository) ConfirmCodingReset(ctx context.Context, v servi
 // presented for confirmation; only corroborated whole-pool changes auto-confirm.
 func (r *UsageMonitorRepository) detectCodingReset(ctx context.Context, now time.Time) error {
 	_, err := r.db.ExecContext(ctx, `WITH members AS(
- SELECT a.id,NULLIF(a.credentials->>'chatgpt_account_id','') AS upstream_id,m.anomaly_at,m.observed_at,m.anomaly_evidence
+ SELECT a.id,NULLIF(a.credentials->>'chatgpt_account_id','') AS upstream_id,
+  CASE WHEN COALESCE(m.anomaly_evidence->>'kind','')<>'subscription_spike_guard' THEN m.anomaly_at END AS anomaly_at,
+  m.observed_at,
+  CASE WHEN COALESCE(m.anomaly_evidence->>'kind','')<>'subscription_spike_guard' THEN m.anomaly_evidence END AS anomaly_evidence
  FROM accounts a LEFT JOIN coding_quota_meters m ON m.account_id=a.id
  WHERE a.deleted_at IS NULL AND a.parent_account_id IS NULL AND a.platform='openai' AND a.type IN('oauth','setup-token')
  AND EXISTS(SELECT 1 FROM account_groups ag JOIN groups g ON g.id=ag.group_id

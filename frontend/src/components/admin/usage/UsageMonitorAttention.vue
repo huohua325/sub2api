@@ -56,6 +56,21 @@ function unit(purpose: string): string {
 
 function line(item: AttentionItem): string {
   if (item.kind === 'account') {
+    if (item.reason === 'downgrade') {
+      return t('admin.usageMonitor.attentionAccountDowngrade', {
+        name: item.name,
+        from: item.fromTier || '-',
+        to: item.toTier || '-',
+      })
+    }
+    if (item.reason === 'spike') {
+      return t('admin.usageMonitor.attentionAccountSpike', {
+        name: item.name,
+        before: item.beforeUsed || '',
+        after: item.afterUsed || '',
+        count: item.pendingCount ?? 0,
+      })
+    }
     if (item.reason === 'missing') return t('admin.usageMonitor.attentionAccountMissing', { name: item.name })
     return t('admin.usageMonitor.attentionAccountHigh', { name: item.name, percent: item.percent || '' })
   }
