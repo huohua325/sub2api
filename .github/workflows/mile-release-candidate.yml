@@ -179,7 +179,7 @@ jobs:
           bin_sha = hashlib.sha256(raw).hexdigest()
 
           gz_path = out / 'sub2api.gz'
-          with gzip.open(gz_path, 'wb', compresslevel=9, mtime=0) as gz:
+          with gz_path.open('wb') as raw_out, gzip.GzipFile(filename='', mode='wb', compresslevel=9, fileobj=raw_out, mtime=0) as gz:
               gz.write(raw)
           gz_sha = hashlib.sha256(gz_path.read_bytes()).hexdigest()
 

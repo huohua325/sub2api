@@ -145,12 +145,22 @@ def verify_and_unpack_candidate(kit_dir, submission):
     return manifest, binary_path
 
 
+class _StripAuthCrossHostRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and redirected.host != req.host:
+            redirected.remove_header('Authorization')
+        return redirected
+
+
 def download_ci_artifact(repo, run_id, commit, token, proxy=None):
     if not REPO_RE.fullmatch(repo):
         raise DeliveryError('Invalid GitHub repository coordinate')
     if not token:
         raise DeliveryError('GITHUB_RELEASE_READ_TOKEN is required to fetch CI artifacts')
-    handlers = [urllib.request.ProxyHandler({'https': proxy})] if proxy else []
+    handlers = [_StripAuthCrossHostRedirect()]
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({'https': proxy}))
     opener = urllib.request.build_opener(*handlers)
     headers = {
         'Authorization': 'Bearer ' + token,
