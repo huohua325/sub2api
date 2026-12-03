@@ -54,11 +54,22 @@ func BuildForMode(s Snapshot, mode string) (Plan, error) {
 	case ModeSpike:
 		return BuildSpike(s)
 	default:
-		recPlan, err := Build(s)
+		spikePlan, err := BuildSpike(s)
 		if err != nil {
 			return Plan{}, err
 		}
-		spikePlan, err := BuildSpike(s)
+		plateaus := make([]spikePlateau, 0, len(spikePlan.Episodes))
+		for _, ep := range spikePlan.Episodes {
+			if afterVal, parseErr := decimal.NewFromString(ep.Recovery.Used); parseErr == nil {
+				plateaus = append(plateaus, spikePlateau{
+					Purpose:   ep.Recovery.Purpose,
+					WindowEnd: ep.Recovery.End.UTC(),
+					At:        ep.Recovery.At.UTC(),
+					AfterUsed: afterVal,
+				})
+			}
+		}
+		recPlan, err := buildRecovery(s, plateaus)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -128,13 +139,18 @@ func BuildSpike(s Snapshot) (Plan, error) {
 		return observations[i].At.Before(observations[j].At)
 	})
 
+	boundaries := sortedBoundaries(s.BaselineBoundaries)
 	var cursor Observation
 	var windowObs []Observation
 	for _, o := range observations {
 		if o.At.Before(s.From) || o.At.After(s.To) {
 			continue
 		}
-		if cursor.ID == 0 || moved(cursor.End, o.End) || cursor.Purpose != o.Purpose || o.Source == "codex_local_reset" {
+		if cursor.ID == 0 ||
+			moved(cursor.End, o.End) ||
+			cursor.Purpose != o.Purpose ||
+			o.Source == "codex_local_reset" ||
+			baselineSegment(boundaries, o.At) != baselineSegment(boundaries, cursor.At) {
 			cursor = o
 			windowObs = []Observation{o}
 			continue

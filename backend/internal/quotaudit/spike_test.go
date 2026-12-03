@@ -150,3 +150,89 @@ func TestBuildForModeAllCombinesRecoveryAndSpikeWithoutDuplicates(t *testing.T) 
 	require.Error(t, err)
 }
 
+func TestBuildForModeAllDoesNotFlagPostRenewalTicksAfterDowngradeSpike(t *testing.T) {
+	// Reproduce the exact 2026-11-29 -> 2026-12-03 Grok #14 timeline:
+	// 4% -> 100% spike plateau on Nov 29, followed by Super $100 renewal on Nov 30
+	// sharing the SAME official window_end and ticking normally 1% -> 2% -> 3%.
+	makePostRenewalSnap := func(withBoundary bool) Snapshot {
+		snap := grokDowngradeSpikeFixture()
+		end := snap.Observations[0].End
+		jumpAt := snap.Observations[5].At
+		renewAt := jumpAt.Add(16 * time.Hour)
+		snap.To = renewAt.Add(12 * time.Hour)
+
+		// Sustained 100% downgrade plateau before renewal.
+		snap.Observations = append(snap.Observations,
+			Observation{ID: 106, AccountID: 14, Purpose: "grok", At: jumpAt.Add(time.Hour), End: end, Used: "100", Source: "grok_billing", Processed: true},
+			Observation{ID: 107, AccountID: 14, Purpose: "grok", At: renewAt.Add(-30 * time.Minute), End: end, Used: "100", Source: "grok_billing", Processed: true},
+			// Post-renewal normal usage on the SAME window_end: 1% -> 2% -> 3%.
+			Observation{ID: 108, AccountID: 14, Purpose: "grok", At: renewAt.Add(time.Hour), End: end, Used: "1", Source: "grok_billing", Processed: true},
+			Observation{ID: 109, AccountID: 14, Purpose: "grok", At: renewAt.Add(2 * time.Hour), End: end, Used: "2", Source: "grok_billing", Processed: true},
+			Observation{ID: 110, AccountID: 14, Purpose: "grok", At: renewAt.Add(3 * time.Hour), End: end, Used: "3", Source: "grok_billing", Processed: true},
+		)
+		snap.Requests = append(snap.Requests,
+			Request{ID: 78001, AccountID: 14, UserID: 3, Purpose: "grok", StartedAt: renewAt.Add(70 * time.Minute), CompletedAt: renewAt.Add(90 * time.Minute), End: &end, Weight: "4", Points: "1.00000000", State: "settled", UpdatedAt: renewAt.Add(2*time.Hour + time.Second)},
+			Request{ID: 78002, AccountID: 14, UserID: 3, Purpose: "grok", StartedAt: renewAt.Add(130 * time.Minute), CompletedAt: renewAt.Add(150 * time.Minute), End: &end, Weight: "4", Points: "1.00000000", State: "settled", UpdatedAt: renewAt.Add(3*time.Hour + time.Second)},
+		)
+		if withBoundary {
+			snap.BaselineBoundaries = []time.Time{renewAt}
+		}
+		return snap
+	}
+
+	// Both WITH calibration_started_at boundary AND WITHOUT (pure spike-plateau exclusion),
+	// only the 1 real downgrade spike (96 pts) is emitted; post-renewal 1->2->3 ticks must NOT be flagged.
+	for _, withBoundary := range []bool{true, false} {
+		snap := makePostRenewalSnap(withBoundary)
+		plan, err := BuildForMode(snap, ModeAll)
+		require.NoError(t, err)
+		require.Empty(t, plan.Review)
+		require.Len(t, plan.Episodes, 1, "withBoundary=%v must emit only the spike episode", withBoundary)
+		require.Contains(t, plan.Episodes[0].ID, "spike:")
+		require.Equal(t, "96.00000000", plan.Episodes[0].Credit)
+	}
+
+	// A genuine replica jitter AFTER renewal (3% -> 2% -> 3%) is still detected.
+	snap := makePostRenewalSnap(true)
+	end := snap.Observations[0].End
+	lastAt := snap.Observations[len(snap.Observations)-1].At
+	snap.Observations = append(snap.Observations,
+		Observation{ID: 111, AccountID: 14, Purpose: "grok", At: lastAt.Add(5 * time.Minute), End: end, Used: "2", Source: "grok_billing", Processed: true},
+		Observation{ID: 112, AccountID: 14, Purpose: "grok", At: lastAt.Add(10 * time.Minute), End: end, Used: "3", Source: "grok_billing", Processed: true},
+	)
+	snap.Requests = append(snap.Requests,
+		Request{ID: 78003, AccountID: 14, UserID: 3, Purpose: "grok", StartedAt: lastAt.Add(6 * time.Minute), CompletedAt: lastAt.Add(8 * time.Minute), End: &end, Weight: "4", Points: "1.00000000", State: "settled", UpdatedAt: lastAt.Add(10*time.Minute + time.Second)},
+	)
+	plan, err := BuildForMode(snap, ModeAll)
+	require.NoError(t, err)
+	require.Len(t, plan.Episodes, 2)
+	require.Contains(t, plan.Episodes[0].ID, "recovery:")
+	require.Equal(t, "1.00000000", plan.Episodes[0].Credit)
+	require.Contains(t, plan.Episodes[1].ID, "spike:")
+	require.Equal(t, "96.00000000", plan.Episodes[1].Credit)
+}
+
+func TestBuildRespectsBaselineBoundariesFromCapacityOrResync(t *testing.T) {
+	base := time.Date(2026, 10, 29, 10, 0, 0, 0, time.UTC)
+	end := base.Add(7 * 24 * time.Hour)
+	capAt := base.Add(4 * time.Minute)
+	snap := Snapshot{
+		AccountID:          10,
+		From:               base.Add(-time.Minute),
+		To:                 base.Add(time.Hour),
+		BaselineBoundaries: []time.Time{capAt},
+		Observations: []Observation{
+			{ID: 1, AccountID: 10, Purpose: "openai", At: base, End: end, Used: "31", Source: "codex_7d", Processed: true},
+			{ID: 2, AccountID: 10, Purpose: "openai", At: capAt, End: end, Used: "16", Source: "codex_7d", Processed: true},
+			{ID: 3, AccountID: 10, Purpose: "openai", At: capAt.Add(2 * time.Minute), End: end, Used: "17", Source: "codex_7d", Processed: true},
+		},
+		Requests: []Request{
+			{ID: 50, AccountID: 10, UserID: 1, Purpose: "openai", StartedAt: capAt.Add(30 * time.Second), CompletedAt: capAt.Add(time.Minute), End: &end, Weight: "4", Points: "1.00000000", State: "settled", UpdatedAt: capAt.Add(3 * time.Minute)},
+		},
+	}
+	plan, err := Build(snap)
+	require.NoError(t, err)
+	require.Empty(t, plan.Episodes)
+	require.Empty(t, plan.Review)
+}
+

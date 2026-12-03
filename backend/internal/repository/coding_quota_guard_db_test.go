@@ -246,3 +246,117 @@ INSERT INTO account_groups VALUES(14,1);`)
 	require.Zero(t, again)
 }
 
+func TestCodingQuotaDBAuditIgnoresPostResyncAndCapacityExpansionTicks(t *testing.T) {
+	db, r, base := quotaTestDB(t, `INSERT INTO accounts(id,name,platform,type,credentials) VALUES(14,'Grok Build','grok','oauth','{}');
+INSERT INTO account_groups VALUES(14,1);`)
+	ctx := context.Background()
+	end := base.Add(7 * 24 * time.Hour)
+	jumpAt := base.Add(140 * time.Minute)
+	settledAt := jumpAt.Add(2 * time.Second)
+	resyncAt := jumpAt.Add(4 * time.Hour)
+
+	// 1. Legacy 4% -> 100% downgrade spike on account #14, sustained at 100%,
+	// followed by ResetCodingMeterBaseline keeping the SAME window_end and normal
+	// new-plan ticks 1% -> 2% -> 3%.
+	for _, ob := range []struct {
+		at   time.Time
+		used string
+	}{
+		{base, "0"},
+		{base.Add(10 * time.Minute), "4"},
+		{base.Add(45 * time.Minute), "4"},
+		{base.Add(95 * time.Minute), "4"},
+		{jumpAt, "100"},
+		{jumpAt.Add(time.Hour), "100"},
+	} {
+		require.NoError(t, r.ObserveCodingQuota(ctx, service.OfficialQuotaObservation{
+			AccountID:  14,
+			Purpose:    service.PurposeGrok,
+			ObservedAt: ob.at,
+			WindowEnd:  end,
+			Used:       ob.used,
+			Source:     "grok_billing",
+		}))
+	}
+	_, err := db.Exec(`UPDATE coding_quota_observations SET processed=TRUE`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO coding_quota_requests(request_id,api_key_id,user_id,purpose,account_id,started_at,completed_at,official_window_end,weight,points,state,updated_at)
+ VALUES('base-1',1,1,'grok',14,$1,$2,$5,20,4,'settled',$3),
+ ('spike-1',1,1,'grok',14,$3,$4,$5,1,96,'settled',$6)`,
+		base.Add(time.Minute), base.Add(2*time.Minute), base.Add(11*time.Minute), base.Add(15*time.Minute), end, settledAt)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO coding_quota_meters(account_id,purpose,window_end,observed_at,used,points_per_weight) VALUES(14,'grok',$1,$2,100,4.5454)`, end, jumpAt)
+	require.NoError(t, err)
+
+	// Admin resets meter baseline on the SAME window_end (Super $100 renewal).
+	_, err = r.ResetCodingMeterBaseline(ctx, service.CodingMeterBaselineResetInput{
+		AccountID:   14,
+		Purpose:     service.PurposeGrok,
+		UsedPercent: "0",
+		WindowEnd:   &end,
+		Now:         resyncAt,
+	})
+	require.NoError(t, err)
+
+	// New plan consumes normally: 1% -> 2% -> 3% on the SAME window_end.
+	require.NoError(t, r.ObserveCodingQuota(ctx, service.OfficialQuotaObservation{
+		AccountID: 14, Purpose: service.PurposeGrok, ObservedAt: resyncAt.Add(30 * time.Minute), WindowEnd: end, Used: "1", Source: "grok_billing",
+	}))
+	require.NoError(t, r.ReconcileCodingQuota(ctx, resyncAt.Add(31*time.Minute)))
+	quotaRequest(t, db, "post-resync-1", 2, 14, resyncAt.Add(40*time.Minute), "4", service.PurposeGrok)
+	require.NoError(t, r.ObserveCodingQuota(ctx, service.OfficialQuotaObservation{
+		AccountID: 14, Purpose: service.PurposeGrok, ObservedAt: resyncAt.Add(50 * time.Minute), WindowEnd: end, Used: "2", Source: "grok_billing",
+	}))
+	require.NoError(t, r.ReconcileCodingQuota(ctx, resyncAt.Add(51*time.Minute)))
+	quotaRequest(t, db, "post-resync-2", 2, 14, resyncAt.Add(60*time.Minute), "4", service.PurposeGrok)
+	require.NoError(t, r.ObserveCodingQuota(ctx, service.OfficialQuotaObservation{
+		AccountID: 14, Purpose: service.PurposeGrok, ObservedAt: resyncAt.Add(70 * time.Minute), WindowEnd: end, Used: "3", Source: "grok_billing",
+	}))
+	require.NoError(t, r.ReconcileCodingQuota(ctx, resyncAt.Add(71*time.Minute)))
+
+	// ModeAll must return ONLY the single 11-29 spike episode (96 pts) and 0 false recovery episodes.
+	planAll, _, err := r.PreviewCodingQuotaAudit(ctx, 14, base.Add(-time.Minute), resyncAt.Add(2*time.Hour), quotaudit.ModeAll)
+	require.NoError(t, err)
+	require.Empty(t, planAll.Review)
+	require.Len(t, planAll.Episodes, 1)
+	require.Contains(t, planAll.Episodes[0].ID, "spike:")
+	require.Equal(t, "96.00000000", planAll.Episodes[0].Credit)
+
+	// Pure recovery mode must return 0 episodes because calibration_started_at segments the timeline.
+	planRec, _, err := r.PreviewCodingQuotaAudit(ctx, 14, base.Add(-time.Minute), resyncAt.Add(2*time.Hour), quotaudit.ModeRecovery)
+	require.NoError(t, err)
+	require.Empty(t, planRec.Episodes)
+	require.Empty(t, planRec.Review)
+
+	// 2. Confirmed capacity expansion (31% -> 16% -> 17% on same window_end) must also yield 0 false recovery episodes.
+	capAt := base.Add(4 * time.Minute)
+	quotaObserve(t, r, 10, base, end, "30")
+	require.NoError(t, r.ReconcileCodingQuota(ctx, base))
+	quotaRequest(t, db, "cap-old", 1, 10, base.Add(time.Minute), "2", service.PurposeOpenAI)
+	quotaObserve(t, r, 10, base.Add(2*time.Minute), end, "31")
+	require.NoError(t, r.ReconcileCodingQuota(ctx, base.Add(2*time.Minute)))
+	quotaObserve(t, r, 10, capAt, end, "16")
+	require.NoError(t, r.ReconcileCodingQuota(ctx, capAt))
+	require.NoError(t, r.ConfirmCodingCapacityChange(ctx, CodingCapacityChange{
+		ID:               "owner:capacity:audit-segment-test",
+		AccountID:        10,
+		Purpose:          service.PurposeOpenAI,
+		BeforeObservedAt: base.Add(2 * time.Minute),
+		EffectiveAt:      capAt,
+		WindowEnd:        end,
+		Before:           "31",
+		After:            "16",
+		Factor:           "2",
+		Actor:            "owner",
+		Note:             "confirmed 2x capacity expansion",
+	}))
+	quotaRequest(t, db, "cap-new", 1, 10, capAt.Add(time.Minute), "4", service.PurposeOpenAI)
+	quotaObserve(t, r, 10, capAt.Add(2*time.Minute), end, "17")
+	require.NoError(t, r.ReconcileCodingQuota(ctx, capAt.Add(2*time.Minute)))
+
+	capPlan, _, err := r.PreviewCodingQuotaAudit(ctx, 10, base.Add(-time.Minute), capAt.Add(time.Hour), quotaudit.ModeAll)
+	require.NoError(t, err)
+	require.Empty(t, capPlan.Episodes)
+	require.Empty(t, capPlan.Review)
+}
+

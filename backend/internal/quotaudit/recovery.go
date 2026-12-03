@@ -48,12 +48,13 @@ type Reset struct {
 
 // Snapshot is a bounded, consistent, credential-free source for offline review.
 type Snapshot struct {
-	AccountID    int64         `json:"account_id"`
-	From         time.Time     `json:"from"`
-	To           time.Time     `json:"to"`
-	Observations []Observation `json:"observations"`
-	Requests     []Request     `json:"requests"`
-	Resets       []Reset       `json:"events"`
+	AccountID          int64         `json:"account_id"`
+	From               time.Time     `json:"from"`
+	To                 time.Time     `json:"to"`
+	Observations       []Observation `json:"observations"`
+	Requests           []Request     `json:"requests"`
+	Resets             []Reset       `json:"events"`
+	BaselineBoundaries []time.Time   `json:"baseline_boundaries,omitempty"`
 }
 
 // Entry appends a credit to a proven duplicated charge without overwriting it.
@@ -93,12 +94,53 @@ type Plan struct {
 	Review    []Finding `json:"review"`
 }
 
+type spikePlateau struct {
+	Purpose   string
+	WindowEnd time.Time
+	At        time.Time
+	AfterUsed decimal.Decimal
+	Ended     bool
+}
+
+func sortedBoundaries(raw []time.Time) []time.Time {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]time.Time, 0, len(raw))
+	for _, t := range raw {
+		if !t.IsZero() {
+			out = append(out, t.UTC())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
+	return out
+}
+
+func baselineSegment(boundaries []time.Time, at time.Time) int {
+	utc := at.UTC()
+	seg := 0
+	for _, b := range boundaries {
+		if !utc.Before(b) {
+			seg++
+		} else {
+			break
+		}
+	}
+	return seg
+}
+
 // Build prepares only refunds supported by a complete original settlement batch.
 func Build(s Snapshot) (Plan, error) {
+	return buildRecovery(s, nil)
+}
+
+func buildRecovery(s Snapshot, plateaus []spikePlateau) (Plan, error) {
 	p := Plan{Algorithm: "same-window-recovery-v1", AccountID: s.AccountID, From: s.From.UTC(), To: s.To.UTC(), Episodes: []Episode{}, Review: []Finding{}}
 	if s.AccountID <= 0 || s.From.IsZero() || !s.To.After(s.From) || s.To.Sub(s.From) > 31*24*time.Hour {
 		return p, fmt.Errorf("audit requires one account and a bounded interval of at most 31 days")
 	}
+	boundaries := sortedBoundaries(s.BaselineBoundaries)
+	activePlateaus := append([]spikePlateau(nil), plateaus...)
 	observations := append([]Observation(nil), s.Observations...)
 	sort.Slice(observations, func(i, j int) bool {
 		if observations[i].At.Equal(observations[j].At) {
@@ -128,14 +170,45 @@ func Build(s Snapshot) (Plan, error) {
 			continue
 		}
 		o.At, o.End = o.At.UTC(), o.End.UTC()
-		if high.ID == 0 || moved(cursor.End, o.End) || cursor.Purpose != o.Purpose || o.Source == "codex_local_reset" {
+		value, _ := decimal.NewFromString(o.Used)
+
+		// Observations belonging to a proven non-consumption downgrade spike
+		// plateau (e.g. Ultra expiring to Free and sticking at 100%) must never
+		// establish a same-window high-water mark; once the reading drops below
+		// the spike plateau (e.g. after renewing), start a fresh baseline.
+		inSpikePlateau := false
+		exitedSpikePlateau := false
+		for i := range activePlateaus {
+			sp := &activePlateaus[i]
+			if sp.Ended || sp.Purpose != o.Purpose || moved(sp.WindowEnd, o.End) || o.At.Before(sp.At) {
+				continue
+			}
+			if value.GreaterThanOrEqual(sp.AfterUsed) {
+				inSpikePlateau = true
+				break
+			}
+			sp.Ended = true
+			exitedSpikePlateau = true
+		}
+		if inSpikePlateau {
+			continue
+		}
+		if exitedSpikePlateau {
+			high, cursor = o, o
+			continue
+		}
+
+		if high.ID == 0 ||
+			moved(cursor.End, o.End) ||
+			cursor.Purpose != o.Purpose ||
+			o.Source == "codex_local_reset" ||
+			baselineSegment(boundaries, o.At) != baselineSegment(boundaries, cursor.At) {
 			high, cursor = o, o
 			continue
 		}
 		if !o.At.After(cursor.At) {
 			continue
 		}
-		value, _ := decimal.NewFromString(o.Used)
 		previous, _ := decimal.NewFromString(cursor.Used)
 		maximum, _ := decimal.NewFromString(high.Used)
 		if value.LessThan(previous) {
