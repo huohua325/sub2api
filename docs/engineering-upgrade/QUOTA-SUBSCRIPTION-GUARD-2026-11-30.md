@@ -76,3 +76,29 @@
       降级跳点事件（`episode_count = 1`、`entry_count = 24`、`total_credit = "96.0000"`），并准确识别
       `already_corrected_count = 24`、`pending_entry_count = 0`（防止重复冲正）。
     - `resync-subscription` 与 `quota-audit/apply` 在 `confirm = false` 时均 fail-closed 返回 HTTP `400 CONFIRMATION_REQUIRED`。
+
+## 2026-12-03 巡检补充修复：对账预览按基线分段与降级假高点排除
+
+2026-12-03 线上巡检确认 Grok `#14`（`supergrok_plus`，`22%`，自 11-30 正常结算 427 笔 / `21.0000` 点，`points_per_weight = 0.2428`）
+与 Codex `#5`（12-02 `12:45:55` 官方重置并经管理员确认）实时计费均完全正常，同时发现：当续费重建基线后的新套餐读数（`1% -> 22%`）
+与 11-29 降级假高点（`100%`）落在同一官方周结束时间（`2026-12-03 18:36:49`）时，`quotaudit.Build` 的旧同窗回跳逻辑会把续费后的正常爬坡误报为 19 起 `recovery` 重复扣点。
+
+- **修复内容**（源码提交 `bfa435c150ab30b50c9973e3b1ce57ab6935dbf5`，**0 新增数据库迁移**）：
+  - `coding_quota_audit.go`（`readCodingAuditSnapshot`）导出 `baseline_boundaries`（合并 `coding_quota_meters.calibration_started_at`
+    与 `coding_quota_capacity_events.effective_at`）。
+  - `quotaudit/recovery.go` 与 `spike.go` 在跨过基线分段点时重置游标与高水位；`BuildForMode(..., "all")` 额外排除已被 `BuildSpike`
+    证伪的非消费跳点平台（直至读数跌离假高点后重启基线），同时保留续费后同段内真实副本回跳的检出能力。
+  - 新增单元测试 `TestBuildForModeAllDoesNotFlagPostRenewalTicksAfterDowngradeSpike`、`TestBuildRespectsBaselineBoundariesFromCapacityOrResync`
+    及隔离 PG18 竞态测试 `TestCodingQuotaDBAuditIgnoresPostResyncAndCapacityExpansionTicks`。
+- **CI 与线上发布核对**：
+  - GitHub Actions Run **`47036938966`**（分支 `release-candidate/v0.2.26-quota-audit-segment-20261203`）全绿通过：
+    `quota-postgres-race` **170 通过 / 0 跳过 / 0 失败**，`frontend-validate` 与 `package-candidate` 全部通过。
+  - 2026-12-03 12:54–12:56（`04:54:52Z–04:55:58Z`）通过 `mile-release-worker` 切换上线：
+    - 运行版本：`0.2.26-mile.20261203.rc-bfa435c15`
+    - 程序 SHA256：`a15e397449e14ce31ac0b93df94d5410c0ff8d55cce78889ef61cc931e3a485c`
+    - 备份目录：`/opt/sub2api/backups/before-0.2.26-mile.20261203.rc-bfa435c15-bfa435c1-20261203T045422845941Z`
+    - 数据库备份：`database.dump` 81,660,139 字节，SHA256 `c97874d1e81c53b3d45b94141c9fbe232fea88b56f204a23578f87363400dcc5`
+    - 持久数据核对（`as_of = 2026-12-03T04:54:52.711962+00:00`）：324 迁移不变、Codex / Grok 均为 `shadow`、
+      77,917 条订阅账本、2 条对账事件与 31 条冲正分录、74,979 条预留、49,284 条实验收费完整保留；公网 205/205 校验通过。
+    - 实测账号 `#14` 近 7 天 `quota-audit/preview`（`mode="all"`）：误报彻底消除，准确收敛为 `episode_count = 1`、
+      `entry_count = 24`、`already_corrected_count = 24`、`pending_entry_count = 0`、`finding_count = 0`。
