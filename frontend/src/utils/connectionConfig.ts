@@ -76,9 +76,9 @@ export function generateCodexFiles(options: CodexConnectionOptions): ConnectionF
 model = "${escapeTomlBasicString(model)}"
 review_model = "${escapeTomlBasicString(model)}"
 web_search = "live"
-${reasoningEffortLine}disable_response_storage = true
-${localCatalog}network_access = "enabled"
-windows_wsl_setup_acknowledged = true
+${reasoningEffortLine}${localCatalog}
+[sandbox_workspace_write]
+network_access = true
 
 [model_providers.OpenAI]
 name = "OpenAI"
