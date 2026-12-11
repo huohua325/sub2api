@@ -230,19 +230,41 @@ def stage_from_submission(submission_file, deploy_root, spool_dir, repo, token, 
     return record
 
 
-def build_ci_upgrade_policy(expected_record):
+def parse_allowed_additive_migrations(items):
+    """Parse repeatable FILENAME=DB_CHECKSUM entries for reviewed additive migrations."""
+    allowed = {}
+    for raw in items or ():
+        if '=' not in raw:
+            raise DeliveryError(f'Invalid --allow-additive-migration spec (expected FILENAME=CHECKSUM): {raw}')
+        filename, checksum = raw.split('=', 1)
+        filename = filename.strip()
+        checksum = checksum.strip().lower()
+        if (not filename.endswith('.sql') or '/' in filename or '\\' in filename
+                or '..' in filename or not re.fullmatch(r'[A-Za-z0-9._-]+', filename)):
+            raise DeliveryError(f'Invalid migration filename: {filename}')
+        if not re.fullmatch(r'[0-9a-f]{64}', checksum):
+            raise DeliveryError(f'Invalid migration database checksum for {filename}')
+        if filename in allowed and allowed[filename] != checksum:
+            raise DeliveryError(f'Conflicting checksums for migration {filename}')
+        allowed[filename] = checksum
+    return allowed
+
+
+def build_ci_upgrade_policy(expected_record, allowed_migrations=None):
     from upstream_v0225_upgrade import UpstreamV0225Upgrade
 
-    class MigrationFreeCIUpgrade(UpstreamV0225Upgrade):
-        """Quota-, experiment-, and migration-preserving policy for verified CI candidates."""
+    db_migrations = dict(allowed_migrations or {})
 
-        def __init__(self, expected):
+    class CIReleaseUpgrade(UpstreamV0225Upgrade):
+        """Quota- and experiment-preserving policy for verified CI candidates (zero or reviewed additive migrations)."""
+
+        def __init__(self, expected, database_migrations):
             self.expected = dict(expected)
             self.contract = {
-                'name': 'mile-ci-migration-free-v1',
+                'name': 'mile-ci-additive-v1' if database_migrations else 'mile-ci-migration-free-v1',
                 'source_commit': self.expected['source_commit'],
                 'migrations': {},
-                'database_migrations': {},
+                'database_migrations': dict(database_migrations),
             }
 
         def validate(self, manifest):
@@ -259,15 +281,21 @@ def build_ci_upgrade_policy(expected_record):
             if (manifest.get('migrations_count') != self.expected['migrations_count']
                     or manifest.get('migrations_sha256') != self.expected['migrations_sha256']):
                 raise DeliveryError('Candidate migrations fingerprint changed after staging')
+            manifest_migrations = manifest.get('migrations')
+            if self.contract['database_migrations'] and isinstance(manifest_migrations, dict):
+                missing = [name for name in self.contract['database_migrations'] if name not in manifest_migrations]
+                if missing:
+                    raise DeliveryError(f'Allowed additive migrations not found in candidate manifest: {missing}')
 
         def can_rollback(self, runtime):
-            # Migration-free CI releases preserve database schema compatibility with the live baseline.
+            # Zero-migration and reviewed additive CI releases preserve binary rollback compatibility
+            # (never restoring an older database).
             return True
 
-    return MigrationFreeCIUpgrade(expected_record)
+    return CIReleaseUpgrade(expected_record, db_migrations)
 
 
-def apply_approved_release(release_id, deploy_root, spool_dir, approve=False):
+def apply_approved_release(release_id, deploy_root, spool_dir, approve=False, allowed_migrations=None):
     if not approve:
         raise DeliveryError('Refusing production apply without explicit --approve confirmation')
     if not RELEASE_ID_RE.fullmatch(release_id):
@@ -295,7 +323,7 @@ def apply_approved_release(release_id, deploy_root, spool_dir, approve=False):
 
     from release_server import deploy
     from upstream_v0225_upgrade import UpstreamV0225Runtime
-    policy = build_ci_upgrade_policy(record)
+    policy = build_ci_upgrade_policy(record, allowed_migrations=allowed_migrations)
     result = deploy(
         Path(deploy_root),
         release_dir,
@@ -350,6 +378,13 @@ def main():
     p_apply.add_argument('--root', type=Path, default=Path('/opt/sub2api'))
     p_apply.add_argument('--spool', type=Path, default=Path('/var/spool/mile-release'))
     p_apply.add_argument('--approve', action='store_true')
+    p_apply.add_argument(
+        '--allow-additive-migration',
+        action='append',
+        default=[],
+        metavar='FILENAME=DB_CHECKSUM',
+        help='explicitly allow a reviewed additive migration by filename and schema_migrations SHA-256 checksum',
+    )
 
     p_status = sub.add_parser('status', help='report spool submissions, staged candidates, and live binary hash')
     p_status.add_argument('--root', type=Path, default=Path('/opt/sub2api'))
@@ -366,7 +401,10 @@ def main():
                                         proxy=args.proxy, local_zip=args.local_zip,
                                         run_preflight=not args.skip_preflight)
         elif args.command == 'apply':
-            out = apply_approved_release(args.release_id, args.root, args.spool, approve=args.approve)
+            allowed = parse_allowed_additive_migrations(args.allow_additive_migration)
+            out = apply_approved_release(
+                args.release_id, args.root, args.spool, approve=args.approve, allowed_migrations=allowed,
+            )
         else:
             out = worker_status(args.root, args.spool)
         print(json.dumps(out, indent=2))

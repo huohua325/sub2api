@@ -233,6 +233,7 @@ jobs:
               'quota_tests': quota_summary,
               'migrations_count': len(migrations),
               'migrations_sha256': hashlib.sha256(json.dumps(migrations, sort_keys=True).encode()).hexdigest(),
+              'migrations': migrations,
               'frontend_files': frontend_files,
               'created_at': datetime.now(timezone.utc).isoformat(),
           }

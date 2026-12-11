@@ -148,6 +148,51 @@ class ReleaseWorkerTests(unittest.TestCase):
 
             planned = deploy(root, release_dir, FakeRuntime(), apply=False, upgrade=policy)
             self.assertEqual(planned['status'], 'planned')
+
+    def test_ci_upgrade_policy_supports_explicit_reviewed_additive_migrations(self):
+        good_sum = '6' * 64
+        parsed = release_worker.parse_allowed_additive_migrations([
+            f'243_ollama_cloud_channel_monitor_provider.sql={good_sum}',
+        ])
+        self.assertEqual(parsed, {'243_ollama_cloud_channel_monitor_provider.sql': good_sum})
+
+        for bad in ('no_equals', '../evil.sql=' + good_sum, 'bad.txt=' + good_sum, '243_x.sql=short'):
+            with self.assertRaises(DeliveryError):
+                release_worker.parse_allowed_additive_migrations([bad])
+
+        commit = 'd' * 40
+        binary = b'additive-migration-binary'
+        sha = hashlib.sha256(binary).hexdigest()
+        staged = {
+            'version': '0.2.28-mile.20261211.rc1',
+            'source_commit': commit,
+            'workflow_run_id': 888,
+            'binary_sha256': sha,
+            'migrations_count': 325,
+            'migrations_sha256': 'b' * 64,
+        }
+        manifest = {
+            'schema': 1,
+            'kind': 'mile-ci-release-candidate',
+            'version': staged['version'],
+            'source_commit': commit,
+            'workflow_run_id': 888,
+            'sha256': sha,
+            'migrations_count': 325,
+            'migrations_sha256': 'b' * 64,
+            'migrations': {'243_ollama_cloud_channel_monitor_provider.sql': '7' * 64},
+        }
+        policy = release_worker.build_ci_upgrade_policy(staged, allowed_migrations=parsed)
+        self.assertEqual(policy.contract['name'], 'mile-ci-additive-v1')
+        self.assertEqual(policy.contract['database_migrations'], parsed)
+        policy.validate(manifest)
+
+        # Reject an allowed migration that is not actually present in the candidate manifest.
+        missing_policy = release_worker.build_ci_upgrade_policy(
+            staged, allowed_migrations={'999_not_in_manifest.sql': good_sum},
+        )
+        with self.assertRaises(DeliveryError):
+            missing_policy.validate(manifest)
             self.assertEqual(planned['sha256'], new_sha)
 
             # Adding an unexpected migration during apply must be rejected by assert_preserved.
