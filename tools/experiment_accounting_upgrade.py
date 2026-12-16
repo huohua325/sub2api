@@ -247,7 +247,7 @@ class ExperimentAccountingRuntime(APIFallbackRuntime):
         from quota_snapshot import stream_rows
         result = {table: [] for table in TABLES}
         result.update(usage=[], policy=[])
-        sql = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL jit=off;"]
+        sql = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='120s'; SET LOCAL jit=off;"]
         sql += self._experiment_queries(self._tables())
         sql.append('COMMIT;')
         for line in stream_rows(self._command(), '\n'.join(sql)):

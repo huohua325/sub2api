@@ -35,7 +35,7 @@ def build_snapshot_script(stamp, optional_tables):
     tables = ['coding_quota_reservations', 'coding_quota_reservation_events', 'coding_quota_billing_tasks', 'coding_quota_async_jobs']
     result = {'as_of': stamp, 'immutable': {key: [] for key in [*immutable, *(key for key, _ in optional)]},
               'durable_ids': {table: [] for table in tables}, 'requests': [], 'clocks': [], 'migrations': []}
-    statements = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL jit=off;"]
+    statements = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='120s'; SET LOCAL jit=off;"]
     for key, query in immutable.items():
         statements.append("SELECT json_build_array('immutable." + key + "',to_jsonb(s)) FROM (" + query + ') s;')
     for table in tables[:-1]:
@@ -57,13 +57,16 @@ def stream_rows(command, script):
         source.seek(0)
         with subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE, stderr=errors,
                               text=True, encoding='utf-8') as process:
-            timer = threading.Timer(90, process.kill)
+            timer = threading.Timer(300, process.kill)
             timer.start()
             try:
                 for line in process.stdout:
                     if line.strip(): yield line
                 if process.wait() != 0:
-                    raise DeliveryError('Read-only quota snapshot command failed; partial rows rejected')
+                    errors.seek(0)
+                    stderr_lines = [entry.strip() for entry in errors.read().decode('utf-8', errors='replace').splitlines() if entry.strip()]
+                    detail = f' ({stderr_lines[-1][:200]})' if stderr_lines else ''
+                    raise DeliveryError('Read-only quota snapshot command failed; partial rows rejected' + detail)
             finally:
                 timer.cancel()
                 if process.poll() is None:
