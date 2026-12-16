@@ -103,7 +103,8 @@ func codingQuotaResult(v CodingQuotaReading, budget string) OfficialPointResult 
 		updatedAt = &v.UpdatedAt
 	}
 	return OfficialPointResult{Points: &text, Percent: &percent, Blocked: blocked, Reset: &v.End,
-		PeriodStart: &v.Start, Pending: &v.Pending, DataStatus: status, UpdatedAt: updatedAt, ResetReason: v.ResetReason}
+		PeriodStart: &v.Start, Pending: &v.Pending, DataStatus: status, UpdatedAt: updatedAt, ResetReason: v.ResetReason,
+		BasePurpose: v.Purpose, GroupID: v.GroupID, GroupName: v.GroupName}
 }
 
 // Start runs bounded background metering. Neither authentication nor dashboard

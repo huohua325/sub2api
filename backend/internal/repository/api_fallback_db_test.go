@@ -31,6 +31,7 @@ func fallbackTestDB(t *testing.T) (*sql.DB, *UsageMonitorRepository) {
  ALTER TABLE accounts ADD COLUMN status text NOT NULL DEFAULT 'active';
  ALTER TABLE accounts ADD COLUMN updated_at timestamptz NOT NULL DEFAULT 'epoch';
  UPDATE users SET role='admin' WHERE id=1;
+ DROP TABLE IF EXISTS api_keys;
  CREATE TABLE api_keys(id bigint PRIMARY KEY,user_id bigint,group_id bigint,deleted_at timestamptz,status text DEFAULT 'active',quota numeric DEFAULT 0,quota_used numeric DEFAULT 0,expires_at timestamptz,rate_limit_5h numeric DEFAULT 0,rate_limit_1d numeric DEFAULT 0,rate_limit_7d numeric DEFAULT 0,usage_5h numeric DEFAULT 0,usage_1d numeric DEFAULT 0,usage_7d numeric DEFAULT 0,window_5h_start timestamptz,window_1d_start timestamptz,window_7d_start timestamptz,updated_at timestamptz DEFAULT now());
  ALTER TABLE api_keys ADD COLUMN name text NOT NULL DEFAULT 'test key';
  INSERT INTO api_keys(id,user_id,group_id) VALUES(1,1,1),(2,2,1);

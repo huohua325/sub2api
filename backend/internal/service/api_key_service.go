@@ -370,7 +370,8 @@ func (s *APIKeyService) PurposeBlocks(ctx context.Context, userID int64, group *
 		if s.officialPoints == nil {
 			return false, true
 		}
-		blocked, _ := s.officialPoints.Blocks(ctx, userID, purpose)
+		groupID := s.officialPoints.IsolatedGroupID(ctx, group)
+		blocked, _ := s.officialPoints.BlocksForGroup(ctx, userID, purpose, groupID)
 		return blocked, true
 	}
 	if s.purposeAllowances == nil {

@@ -32,6 +32,8 @@ func CodingQuotaPeriod(anchor, reset, at time.Time) (time.Time, time.Time) {
 type CodingQuotaReading struct {
 	UserID         int64
 	Purpose        string
+	GroupID        int64
+	GroupName      string
 	Used           string
 	Pending        string
 	PendingCount   int
@@ -67,9 +69,10 @@ type OfficialQuotaObservation struct {
 // CodingQuotaCharge is written in the same transaction as billing deduplication.
 // Weight is a pre-discount model cost, not a user's selling-price multiplier.
 type CodingQuotaCharge struct {
-	AccountID   int64
-	Purpose     string
-	Weight      string
+	AccountID    int64
+	Purpose      string
+	QuotaGroupID *int64
+	Weight       string
 	StartedAt   time.Time
 	CompletedAt time.Time
 	Observation *OfficialQuotaObservation

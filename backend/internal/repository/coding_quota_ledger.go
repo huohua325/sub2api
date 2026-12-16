@@ -33,20 +33,38 @@ func readCodingQuotasAt(ctx context.Context, db codingQuotaQueryer, users []int6
 	factor := codingRequestCapacityFactorSQL("q")
 	weight := codingRequestPointWeightSQL("q", "$3::timestamptz")
 	rows, err := db.QueryContext(ctx, `
-WITH RECURSIVE `+codingCapacityCTE("$3::timestamptz")+`, anchors AS (
- SELECT u.id,p.purpose,GREATEST(COALESCE(a.window_start,u.created_at),
-   CASE WHEN p.purpose='openai' THEN COALESCE((SELECT MAX(effective_at) FROM coding_quota_reset_events
+WITH RECURSIVE `+codingCapacityCTE("$3::timestamptz")+`, pools AS (
+ SELECT u.id,p.purpose,0::bigint AS group_id,''::text AS group_name
+ FROM users u CROSS JOIN(VALUES('openai'),('grok')) p(purpose)
+ WHERE u.id=ANY($1::bigint[]) AND u.deleted_at IS NULL
+ UNION ALL
+ SELECT u.id,ig.purpose,ig.group_id,COALESCE(to_jsonb(g)->>'name','Group '||ig.group_id::text) AS group_name
+ FROM users u
+ JOIN coding_quota_isolated_groups ig ON ig.enabled
+ JOIN groups g ON g.id=ig.group_id AND g.deleted_at IS NULL AND COALESCE(to_jsonb(g)->>'status','active')='active'
+ WHERE u.id=ANY($1::bigint[]) AND u.deleted_at IS NULL
+ AND (
+   NOT COALESCE((to_jsonb(g)->>'is_exclusive')::boolean,FALSE)
+   OR COALESCE(to_jsonb(u)->>'role','user')='admin'
+   OR EXISTS(SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id=u.id AND uag.group_id=ig.group_id)
+   OR EXISTS(SELECT 1 FROM coding_quota_requests q2 LEFT JOIN api_keys k2 ON k2.id=q2.api_key_id
+     WHERE q2.user_id=u.id AND q2.purpose=ig.purpose
+       AND COALESCE(q2.quota_group_id,CASE WHEN k2.group_id=ig.group_id THEN ig.group_id ELSE 0 END)=ig.group_id)
+ )
+), anchors AS (
+ SELECT pl.id,pl.purpose,pl.group_id,pl.group_name,GREATEST(COALESCE(a.window_start,u.created_at),
+   CASE WHEN pl.purpose='openai' THEN COALESCE((SELECT MAX(effective_at) FROM coding_quota_reset_events
      WHERE status='confirmed' AND effective_at<=$2),'-infinity'::timestamptz) ELSE '-infinity'::timestamptz END) AS anchor,
-   CASE WHEN p.purpose='openai' AND EXISTS(SELECT 1 FROM coding_quota_reset_events
+   CASE WHEN pl.purpose='openai' AND EXISTS(SELECT 1 FROM coding_quota_reset_events
      WHERE status='confirmed' AND effective_at>COALESCE(a.window_start,u.created_at) AND effective_at<=$2)
      THEN 'platform_reset' ELSE 'personal_week' END AS reason
- FROM users u CROSS JOIN(VALUES('openai'),('grok')) p(purpose)
- LEFT JOIN user_purpose_allowances a ON a.user_id=u.id AND a.purpose=p.purpose
- WHERE u.id=ANY($1::bigint[]) AND u.deleted_at IS NULL
+ FROM pools pl
+ JOIN users u ON u.id=pl.id
+ LEFT JOIN user_purpose_allowances a ON a.user_id=pl.id AND a.purpose=pl.purpose
 ), windows AS (
  SELECT *,anchor+FLOOR(GREATEST(EXTRACT(EPOCH FROM($2-anchor)),0)/604800)*INTERVAL '168 hours' AS start FROM anchors
 )
-SELECT w.id,w.purpose,w.start,w.start+INTERVAL '168 hours',w.reason,
+SELECT w.id,w.purpose,w.group_id,w.group_name,w.start,w.start+INTERVAL '168 hours',w.reason,
  COALESCE(q.used,0)::text,COALESCE(q.pending,0)::text,COALESCE(q.pending_count,0),
  COALESCE(q.unmetered_count,0),COALESCE(q.imported,FALSE),q.updated_at,COALESCE(q.accounts,'[]'::jsonb)
 FROM windows w LEFT JOIN LATERAL(
@@ -59,15 +77,23 @@ FROM windows w LEFT JOIN LATERAL(
  ROUND(COALESCE(SUM(((`+codingProjectedEstimateSQL("$3::timestamptz")+`)*`+weight+`)/`+factor+`) FILTER(WHERE q.state IN('pending','unmetered')),0),8) pending,
  COUNT(*) FILTER(WHERE q.state='pending') pending_count,COUNT(*) FILTER(WHERE q.state='unmetered') unmetered_count,
  BOOL_OR(q.state='imported') imported,MAX(GREATEST(q.updated_at,c.created_at)) updated_at
- FROM coding_quota_requests q LEFT JOIN coding_quota_corrections c ON c.request_row_id=q.id
+ FROM coding_quota_requests q
+ LEFT JOIN coding_quota_isolated_groups ig_req ON ig_req.group_id=q.quota_group_id AND ig_req.enabled AND ig_req.purpose=q.purpose
+ LEFT JOIN api_keys k ON k.id=q.api_key_id
+ LEFT JOIN coding_quota_isolated_groups ig_key ON ig_key.group_id=k.group_id AND ig_key.enabled AND ig_key.purpose=q.purpose
+ LEFT JOIN coding_quota_corrections c ON c.request_row_id=q.id
  LEFT JOIN coding_quota_meters m ON m.account_id=q.account_id AND m.purpose=q.purpose
- WHERE q.user_id=w.id AND q.purpose=w.purpose AND q.started_at>=w.start AND q.started_at<w.start+INTERVAL '168 hours'
+ WHERE q.user_id=w.id AND q.purpose=w.purpose
+ AND COALESCE(ig_req.group_id,COALESCE(ig_key.group_id,0))=w.group_id
+ AND q.started_at>=w.start AND q.started_at<w.start+INTERVAL '168 hours'
  AND NOT EXISTS (SELECT 1 FROM personal_quota_reset_requests pr
  JOIN personal_quota_resets pe ON pe.id=pr.reset_id
+ LEFT JOIN personal_quota_reset_scopes ps ON ps.reset_id=pe.id
  WHERE pr.request_row_id=q.id AND pe.target_user_id=w.id AND pe.purpose=w.purpose
+ AND COALESCE(ps.group_id,0)=w.group_id
  AND pe.period_start=w.start AND pe.period_end=w.start+INTERVAL '168 hours' AND pe.created_at<=$3)
  GROUP BY q.account_id) a
-) q ON TRUE ORDER BY w.id,w.purpose`, pq.Array(users), periodAt.UTC(), capacityAt.UTC())
+) q ON TRUE ORDER BY w.id,w.purpose,w.group_id`, pq.Array(users), periodAt.UTC(), capacityAt.UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +103,7 @@ FROM windows w LEFT JOIN LATERAL(
 		var v service.CodingQuotaReading
 		var updatedAt sql.NullTime
 		var accounts []byte
-		if err := rows.Scan(&v.UserID, &v.Purpose, &v.Start, &v.End, &v.ResetReason, &v.Used, &v.Pending,
+		if err := rows.Scan(&v.UserID, &v.Purpose, &v.GroupID, &v.GroupName, &v.Start, &v.End, &v.ResetReason, &v.Used, &v.Pending,
 			&v.PendingCount, &v.UnmeteredCount, &v.Imported, &updatedAt, &accounts); err != nil {
 			return nil, err
 		}
@@ -156,16 +182,21 @@ func recordCodingQuotaCharge(ctx context.Context, tx *sql.Tx, cmd *service.Usage
 	if weight.IsZero() {
 		state = "unmetered"
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO coding_quota_requests(request_id,api_key_id,user_id,purpose,account_id,
+	var quotaGroupArg any
+	if v.QuotaGroupID != nil && *v.QuotaGroupID > 0 {
+		quotaGroupArg = *v.QuotaGroupID
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO coding_quota_requests(request_id,api_key_id,user_id,purpose,account_id,quota_group_id,
  started_at,completed_at,official_window_end,weight,estimated_points,state)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE((SELECT CASE WHEN $6<calibration_started_at THEN
+ VALUES($1,$2,$3,$4,$5,COALESCE($11::bigint,(SELECT ig.group_id FROM api_keys k JOIN coding_quota_isolated_groups ig ON ig.group_id=k.group_id AND ig.enabled AND ig.purpose=$4 WHERE k.id=$2)),
+ $6,$7,$8,$9,COALESCE((SELECT CASE WHEN $6<calibration_started_at THEN
  (SELECT previous_rate FROM coding_quota_capacity_events e WHERE e.account_id=$5 AND e.purpose=$4 AND e.effective_at>$6
  AND e.window_end BETWEEN m.window_end-INTERVAL '5 minutes' AND m.window_end+INTERVAL '5 minutes' ORDER BY e.effective_at LIMIT 1)
  ELSE points_per_weight END FROM coding_quota_meters m WHERE account_id=$5
  AND ($8::timestamptz IS NULL OR ABS(EXTRACT(EPOCH FROM(window_end-$8::timestamptz)))<=300)),0)*$9,
  CASE WHEN EXISTS(SELECT 1 FROM coding_quota_meters WHERE account_id=$5 AND $6<calibration_started_at) THEN 'unmetered' ELSE $10 END)
  ON CONFLICT(request_id,api_key_id) DO NOTHING`, cmd.RequestID, cmd.APIKeyID, cmd.UserID, purpose, v.AccountID,
-		v.StartedAt.UTC(), v.CompletedAt.UTC(), window, weight.String(), state)
+		v.StartedAt.UTC(), v.CompletedAt.UTC(), window, weight.String(), state, quotaGroupArg)
 	return err
 }
 

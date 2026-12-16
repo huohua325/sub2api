@@ -30,6 +30,9 @@ type OfficialPointResult struct {
 	DataStatus  string
 	UpdatedAt   *time.Time
 	ResetReason string
+	BasePurpose string
+	GroupID     int64
+	GroupName   string
 }
 
 // OfficialPointsForPurpose sums already-rounded points from each parent of one

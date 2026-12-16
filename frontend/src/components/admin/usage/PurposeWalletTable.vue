@@ -64,7 +64,7 @@
                 </td>
               </tr>
               <tr v-if="openIds.has(user.id)" class="border-t border-gray-100 bg-gray-50 dark:border-dark-700 dark:bg-dark-900/30">
-                <td colspan="4" class="px-4 py-3">
+                <td :colspan="purposes.length + 1" class="px-4 py-3">
                   <ul class="space-y-1 text-gray-600 dark:text-gray-300">
                     <li v-for="share in listedShares(user)" :key="`${share.purpose}-${share.accountId}`" class="flex flex-wrap items-baseline gap-x-3">
                       <span class="w-16 text-gray-500">{{ purposeLabel(share.purpose) }}</span>
@@ -88,7 +88,7 @@
 import { computed, ref, watch } from 'vue'
 import CodingQuotaDiagnostics from './CodingQuotaDiagnostics.vue'
 import { useI18n } from 'vue-i18n'
-import type { UsageMonitorParent, UsageMonitorUser, UsageMonitorWallet } from '@/api/admin/usageMonitor'
+import type { IsolatedCodingGroup, UsageMonitorParent, UsageMonitorUser, UsageMonitorWallet } from '@/api/admin/usageMonitor'
 import { formatDateTime } from '@/utils/format'
 import { accountShares, purposeResetAt, purposeStatus, sortMonitorUsers, worstStatus, type PurposeStatus } from './usageMonitorBoard'
 import { rechargeCountdownText } from './rechargeCountdownText'
@@ -96,11 +96,13 @@ import { rechargeCountdownText } from './rechargeCountdownText'
 const props = withDefaults(defineProps<{
   users: UsageMonitorUser[]
   parents?: UsageMonitorParent[]
+  isolatedGroups?: IsolatedCodingGroup[]
   highlightUserId?: number | null
   changedKeys?: string[]
   now?: number
 }>(), {
   parents: () => [],
+  isolatedGroups: () => [],
   highlightUserId: null,
   changedKeys: () => [],
   now: undefined,
@@ -111,7 +113,24 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const purposes = ['openai', 'grok', 'experiment'] as const
+const sharePurposes = ['openai', 'grok'] as const
+
+const purposes = computed<string[]>(() => {
+  const groupIds = new Set<number>()
+  for (const group of props.isolatedGroups) {
+    if (group.enabled && group.group_id > 0) groupIds.add(group.group_id)
+  }
+  for (const user of props.users) {
+    for (const wallet of user.wallets) {
+      if (wallet.purpose.startsWith('group:')) {
+        const parsed = Number(wallet.purpose.slice('group:'.length))
+        if (Number.isInteger(parsed) && parsed > 0) groupIds.add(parsed)
+      }
+    }
+  }
+  const isolatedKeys = [...groupIds].sort((a, b) => a - b).map((id) => `group:${id}`)
+  return ['openai', ...isolatedKeys, 'grok', 'experiment']
+})
 
 const hasStudent = computed(() => props.users.some((user) => user.role !== 'admin'))
 const ordered = computed(() => sortMonitorUsers(props.users))
@@ -136,10 +155,20 @@ function toggle(id: number) {
 }
 
 function hasShares(user: UsageMonitorUser): boolean {
-  return purposes.some((purpose) => accountShares(props.parents, user.id, purpose).length > 0)
+  return sharePurposes.some((purpose) => accountShares(props.parents, user.id, purpose).length > 0)
 }
 
 function purposeLabel(purpose: string): string {
+  if (purpose.startsWith('group:')) {
+    const groupId = Number(purpose.slice('group:'.length))
+    const matchedGroup = props.isolatedGroups.find((item) => item.group_id === groupId)
+    if (matchedGroup?.name) return matchedGroup.name
+    for (const user of props.users) {
+      const matchedWallet = user.wallets.find((item) => item.purpose === purpose && item.group_name)
+      if (matchedWallet?.group_name) return matchedWallet.group_name
+    }
+    return purpose
+  }
   const key = `admin.usageMonitor.purposes.${purpose}`
   const text = t(key)
   return text === key ? purpose : text
@@ -186,8 +215,7 @@ function sharesOf(user: UsageMonitorUser, purpose: string) {
 }
 
 function listedShares(user: UsageMonitorUser) {
-  return purposes
-    .filter((purpose) => purpose !== 'experiment')
+  return sharePurposes
     .flatMap((purpose) => sharesOf(user, purpose).map((share) => ({
       ...share,
       purpose,

@@ -75,7 +75,7 @@ function line(item: AttentionItem): string {
     return t('admin.usageMonitor.attentionAccountHigh', { name: item.name, percent: item.percent || '' })
   }
   const email = emailFor(item.userId)
-  const purpose = purposeLabel(item.purpose)
+  const purpose = item.label || purposeLabel(item.purpose)
   if (item.tone === 'missing') return t('admin.usageMonitor.attentionMissing', { email, purpose })
   const key = item.tone === 'over' ? 'admin.usageMonitor.attentionOver' : 'admin.usageMonitor.attentionNear'
   return t(key, { email, purpose, used: item.used, cap: item.cap, unit: unit(item.purpose) })

@@ -13,6 +13,7 @@ type PersonalQuotaResetInput struct {
 	UserID         int64     `json:"-"`
 	AllowAdminSelf bool      `json:"-"`
 	Purpose        string    `json:"purpose"`
+	GroupID        *int64    `json:"group_id,omitempty"`
 	PeriodEnd      time.Time `json:"period_end"`
 	Note           string    `json:"note"`
 	Confirm        bool      `json:"confirm"`
@@ -23,6 +24,8 @@ type PersonalQuotaReset struct {
 	ActorUserID        int64     `json:"actor_user_id"`
 	UserID             int64     `json:"target_user_id"`
 	Purpose            string    `json:"purpose"`
+	GroupID            *int64    `json:"group_id,omitempty"`
+	GroupName          string    `json:"group_name,omitempty"`
 	PeriodStart        time.Time `json:"period_start"`
 	PeriodEnd          time.Time `json:"period_end"`
 	Note               string    `json:"note"`
@@ -32,6 +35,8 @@ type PersonalQuotaReset struct {
 
 type PersonalQuota struct {
 	Purpose     string    `json:"purpose"`
+	GroupID     *int64    `json:"group_id,omitempty"`
+	GroupName   string    `json:"group_name,omitempty"`
 	Used        string    `json:"used"`
 	Pending     string    `json:"pending"`
 	PeriodStart time.Time `json:"period_start"`

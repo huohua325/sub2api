@@ -182,6 +182,47 @@ describe('UserPlatformQuotaModal', () => {
     w.unmount()
   })
 
+  it('resets an isolated coding group independently with group_id and displays its group name', async () => {
+    const end = '2026-12-22T06:02:59Z'
+    apiMocks.getPurposeQuotaResets.mockResolvedValue({
+      quotas: [
+        { purpose: 'openai', used: '9.77', pending: '0', period_start: '2026-12-15T06:02:59Z', period_end: end },
+        { purpose: 'openai', group_id: 19, group_name: 'Codex Plus（内测）', used: '85.50', pending: '0.50', period_start: '2026-12-15T06:02:59Z', period_end: end },
+      ],
+      events: [
+        {
+          id: 'evt-plus',
+          user_id: 99,
+          purpose: 'openai',
+          group_id: 19,
+          group_name: 'Codex Plus（内测）',
+          actor_user_id: 2,
+          period_start: '2026-12-15T06:02:59Z',
+          period_end: end,
+          note: 'plus reset',
+          created_at: '2026-12-16T14:00:00Z',
+        },
+      ],
+    })
+    apiMocks.resetPurposeQuota.mockResolvedValue({ id: 'reset-plus' })
+    const w = await mountAndOpen({ user: makeUser({ role: 'user' } as any) })
+    expect(w.text()).toContain('Codex Plus（内测）')
+    expect(w.find('[data-testid="purpose-reset-openai"]').exists()).toBe(true)
+    const groupReset = w.get('[data-testid="purpose-reset-group-19"]')
+    await groupReset.trigger('click')
+    await w.get('[data-testid="purpose-reset-reason"]').setValue('reset plus only')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiMocks.resetPurposeQuota).toHaveBeenCalledWith(99, expect.objectContaining({
+      purpose: 'openai',
+      group_id: 19,
+      period_end: end,
+      note: 'reset plus only',
+      confirm: true,
+    }))
+    w.unmount()
+  })
+
   it.each([0, 4, 14, 17])('does not turn a negative limit in input %s into unlimited', async (index) => {
     const w = await mountAndOpen()
     await w.findAll('input[type=number]')[index].setValue('-1')

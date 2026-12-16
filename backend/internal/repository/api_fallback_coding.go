@@ -58,7 +58,7 @@ func readAPIFallbackAdmissionUsage(ctx context.Context, tx *sql.Tx, user int64, 
 	}
 	var reading *service.CodingQuotaReading
 	for i := range readings {
-		if readings[i].Purpose == purpose {
+		if readings[i].Purpose == purpose && readings[i].GroupID == 0 {
 			reading = &readings[i]
 			break
 		}
@@ -72,7 +72,7 @@ func readAPIFallbackAdmissionUsage(ctx context.Context, tx *sql.Tx, user int64, 
 	err = tx.QueryRowContext(ctx, `WITH RECURSIVE `+codingCapacityCTE("$5::timestamptz")+`
  SELECT COALESCE(ROUND(SUM((r.estimated_points*`+codingAccountWeightSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$5::timestamptz"), "$5::timestamptz")+`)/`+codingCapacityFactorSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$5::timestamptz"))+`),8),0)::text,
  COUNT(*) FILTER(WHERE r.state='unresolved' OR NOT r.reliable OR r.estimated_points IS NULL)
- FROM coding_quota_reservations r WHERE r.user_id=$1 AND r.purpose=$2
+ FROM coding_quota_reservations r WHERE r.user_id=$1 AND r.purpose=$2 AND COALESCE(r.quota_group_id,0)=0
  AND r.started_at>=$3 AND r.started_at<$4 AND r.state IN('reserved','sent','handoff','unresolved')`,
 		user, purpose, reading.Start, reading.End, now).Scan(&out.Reserved, &uncertain)
 	if err != nil {

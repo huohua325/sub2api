@@ -28,10 +28,11 @@ const (
 
 // UsageMonitorView is the admin usage-monitor payload inside response.Success.
 type UsageMonitorView struct {
-	GeneratedAt time.Time            `json:"generated_at"`
-	Disclaimer  string               `json:"disclaimer"`
-	Parents     []UsageMonitorParent `json:"parents"`
-	Users       []UsageMonitorUser   `json:"users"`
+	GeneratedAt    time.Time             `json:"generated_at"`
+	Disclaimer     string                `json:"disclaimer"`
+	IsolatedGroups []IsolatedCodingGroup `json:"isolated_groups,omitempty"`
+	Parents        []UsageMonitorParent  `json:"parents"`
+	Users          []UsageMonitorUser    `json:"users"`
 }
 
 // UsageMonitorParent is one non-shadow OpenAI or Grok subscription account.
@@ -112,6 +113,9 @@ type UsageMonitorUser struct {
 type UsageMonitorWallet struct {
 	CodingControl       *CodingReservationSummary   `json:"coding_control,omitempty"`
 	Purpose             string                      `json:"purpose"`
+	BasePurpose         string                      `json:"base_purpose,omitempty"`
+	GroupID             *int64                      `json:"group_id,omitempty"`
+	GroupName           string                      `json:"group_name,omitempty"`
 	LimitAmount         string                      `json:"limit_amount"`
 	StoredUsedAmount    string                      `json:"stored_used_amount"`
 	EffectiveUsedAmount string                      `json:"effective_used_amount"`

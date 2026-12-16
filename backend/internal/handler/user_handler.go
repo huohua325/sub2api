@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"math/big"
+	"sort"
 	"strings"
 	"time"
 
@@ -176,6 +177,51 @@ func (h *UserHandler) GetMyPlatformQuotas(c *gin.Context) {
 				item["display_percent"] = nil
 			}
 			allowances = append(allowances, item)
+		}
+		if h.officialPoints != nil && cards != nil {
+			budget := h.officialPoints.Budget(c.Request.Context())
+			type isolatedCard struct {
+				key  string
+				card service.OfficialPointResult
+			}
+			isolated := make([]isolatedCard, 0)
+			for key, card := range cards {
+				if card.GroupID <= 0 {
+					continue
+				}
+				isolated = append(isolated, isolatedCard{key: key, card: card})
+			}
+			sort.Slice(isolated, func(i, j int) bool { return isolated[i].card.GroupID < isolated[j].card.GroupID })
+			for _, entry := range isolated {
+				card := entry.card
+				item := map[string]any{
+					"purpose":         entry.key,
+					"base_purpose":    card.BasePurpose,
+					"group_id":        card.GroupID,
+					"group_name":      card.GroupName,
+					"server_now":      nowUsage,
+					"display_percent": card.Percent,
+					"blocked":         card.Blocked,
+					"unit":            "points",
+					"data_status":     card.DataStatus,
+					"activity_status": card.ActivityStatus,
+					"pending_points":  card.Pending,
+					"period_start":    card.PeriodStart,
+					"reset_reason":    card.ResetReason,
+					"point_limit":     budget.ForPool(card.BasePurpose, card.GroupID),
+					"reset_scope":     "personal",
+				}
+				if card.UpdatedAt != nil && !card.UpdatedAt.IsZero() {
+					item["updated_at"] = card.UpdatedAt
+				}
+				if card.Points != nil {
+					item["point_used"] = *card.Points
+				}
+				if card.Reset != nil {
+					item["resets_at"] = card.Reset
+				}
+				allowances = append(allowances, item)
+			}
 		}
 		payload["purpose_allowances"] = allowances
 	}

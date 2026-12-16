@@ -391,7 +391,10 @@ export interface PurposeAllowanceItem {
  activity_status?: 'ready' | 'processing' | 'settling' | 'busy' | 'verifying' | 'unavailable'
   /** Server-corrected page read time, not settlement freshness. */
   read_at?: string
-  purpose: 'openai' | 'grok' | 'experiment'
+  purpose: string
+  base_purpose?: 'openai' | 'grok'
+  group_id?: number
+  group_name?: string
   limit_amount?: number
   used_amount?: number
   resets_at?: string
@@ -461,6 +464,8 @@ export async function resetPlatformQuotaWindow(
 
 export interface PersonalQuota {
   purpose: 'openai' | 'grok' | 'experiment'
+  group_id?: number
+  group_name?: string
   used: string
   pending: string
   period_start: string
@@ -472,6 +477,8 @@ export interface PersonalQuotaReset {
   actor_user_id: number
   target_user_id: number
   purpose: PersonalQuota['purpose']
+  group_id?: number
+  group_name?: string
   period_start: string
   period_end: string
   note: string
@@ -481,6 +488,7 @@ export interface PersonalQuotaReset {
 export interface PersonalQuotaResetInput {
   id: string
   purpose: PersonalQuota['purpose']
+  group_id?: number
   period_end: string
   note: string
   confirm: true

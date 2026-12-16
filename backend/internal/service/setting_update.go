@@ -560,7 +560,14 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		settings.PurposeAllowancePolicy = &normalized
 	}
 	if settings.OfficialPointBudget != nil {
-		normalized, err := NormalizeOfficialPointBudget(*settings.OfficialPointBudget)
+		incoming := *settings.OfficialPointBudget
+		if incoming.Groups == nil {
+			existing := s.GetOfficialPointBudget(ctx)
+			if len(existing.Groups) > 0 {
+				incoming.Groups = existing.Groups
+			}
+		}
+		normalized, err := NormalizeOfficialPointBudget(incoming)
 		if err != nil {
 			return nil, err
 		}

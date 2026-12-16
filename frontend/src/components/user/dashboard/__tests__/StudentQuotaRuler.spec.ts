@@ -168,4 +168,38 @@ describe('StudentQuotaRuler', () => {
     expect(wrapper.get('[data-testid="experiment-purpose-card"]').text()).toContain('dashboard.ruler.exhausted')
     wrapper.unmount()
   })
+
+  it('renders an authorized isolated coding group card without exposing points and omits it when absent', () => {
+    const withoutGroup = mountRuler([
+      { purpose: 'openai', display_percent: 20, blocked: false, data_status: 'current' },
+      { purpose: 'grok', display_percent: 10, blocked: false, data_status: 'current' },
+      { purpose: 'experiment', display_percent: 0, used_amount: 0, limit_amount: 500, blocked: false, data_status: 'current' },
+    ])
+    expect(withoutGroup.find('[data-testid="group:19-purpose-card"]').exists()).toBe(false)
+    withoutGroup.unmount()
+
+    const withGroup = mountRuler([
+      { purpose: 'openai', display_percent: 20, blocked: false, data_status: 'current' },
+      {
+        purpose: 'group:19',
+        base_purpose: 'openai',
+        group_id: 19,
+        group_name: 'Codex Plus（内测）',
+        display_percent: 12,
+        point_used: '12.3456',
+        point_limit: '100',
+        blocked: false,
+        reset_scope: 'personal',
+        resets_at: '2099-01-01T00:00:00Z',
+        data_status: 'current',
+      },
+      { purpose: 'grok', display_percent: 10, blocked: false, data_status: 'current' },
+      { purpose: 'experiment', display_percent: 0, used_amount: 0, limit_amount: 500, blocked: false, data_status: 'current' },
+    ])
+    const card = withGroup.get('[data-testid="group:19-purpose-card"]')
+    expect(card.text()).toContain('Codex Plus（内测）')
+    expect(card.get('.quota-meter-percent').text()).toBe('12%')
+    expect(card.text()).not.toContain('12.3456')
+    withGroup.unmount()
+  })
 })

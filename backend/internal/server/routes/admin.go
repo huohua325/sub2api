@@ -737,6 +737,9 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	monitorParents.POST("/:id/quota-audit/apply", h.Admin.UsageMonitor.ApplyParentQuotaAudit)
 	monitorParents.GET("/:id/point-weights", h.Admin.UsageMonitor.ListParentPointWeights)
 	monitorParents.POST("/:id/point-weight", h.Admin.UsageMonitor.SetParentPointWeight)
+	monitorIsolatedGroups := admin.Group("/usage-monitor/isolated-groups", middleware.AdminOnly())
+	monitorIsolatedGroups.GET("", h.Admin.UsageMonitor.ListIsolatedCodingGroups)
+	monitorIsolatedGroups.PUT("/:id", h.Admin.UsageMonitor.SetIsolatedCodingGroup)
 	usage := admin.Group("/usage")
 	{
 		usage.GET("/weekly-export/weeks", h.Admin.WeeklyExport.Weeks)

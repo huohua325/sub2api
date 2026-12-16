@@ -43,6 +43,8 @@ func quotaTestDB(t *testing.T, seed string) (*sql.DB, *UsageMonitorRepository, t
 	_, err = db.Exec(`CREATE TABLE users(id BIGINT PRIMARY KEY,created_at timestamptz NOT NULL,deleted_at timestamptz);
  CREATE TABLE accounts(id BIGINT PRIMARY KEY,name text,platform text,type text,credentials jsonb NOT NULL DEFAULT '{}',extra jsonb NOT NULL DEFAULT '{}',parent_account_id bigint,schedulable boolean NOT NULL DEFAULT TRUE,deleted_at timestamptz);
  CREATE TABLE groups(id BIGINT PRIMARY KEY,usage_kind text,deleted_at timestamptz);
+ CREATE TABLE api_keys(id BIGINT PRIMARY KEY,user_id bigint,group_id bigint,deleted_at timestamptz);
+ CREATE TABLE user_allowed_groups(user_id bigint,group_id bigint);
  CREATE TABLE account_groups(account_id bigint,group_id bigint);
  CREATE TABLE settings(key text PRIMARY KEY,value text,updated_at timestamptz NOT NULL DEFAULT NOW());
  CREATE TABLE user_purpose_allowances(user_id bigint,purpose text,limit_amount numeric(20,8),used_amount numeric(20,8),period text,window_start timestamptz,updated_at timestamptz NOT NULL DEFAULT NOW(),PRIMARY KEY(user_id,purpose));
@@ -90,6 +92,9 @@ func quotaTestDB(t *testing.T, seed string) (*sql.DB, *UsageMonitorRepository, t
 	accountWeights, err := migrations.FS.ReadFile("274_coding_quota_account_weights.sql")
 	require.NoError(t, err)
 	require.NoError(t, applyMigrationsFS(context.Background(), db, fstest.MapFS{"274_coding_quota_account_weights.sql": &fstest.MapFile{Data: accountWeights}}))
+	isolatedGroups, err := migrations.FS.ReadFile("275_coding_quota_isolated_groups.sql")
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(context.Background(), db, fstest.MapFS{"275_coding_quota_isolated_groups.sql": &fstest.MapFile{Data: isolatedGroups}}))
 	var base time.Time
 	require.NoError(t, db.QueryRow(`SELECT window_start FROM user_purpose_allowances WHERE user_id=1 AND purpose='openai'`).Scan(&base))
 	return db, NewUsageMonitorRepository(db), base
@@ -451,7 +456,8 @@ func TestCodingQuotaDBExperimentDelayedChargeAndClosedMonth(t *testing.T) {
 
 func TestCodingQuotaDBDeferredKeyCountersKeepClosedWindows(t *testing.T) {
 	db, r, _ := quotaTestDB(t, "")
-	_, err := db.Exec(`CREATE TABLE api_keys(id bigint PRIMARY KEY,quota numeric NOT NULL,quota_used numeric NOT NULL,status text,deleted_at timestamptz,updated_at timestamptz,usage_5h numeric,usage_1d numeric,usage_7d numeric,window_5h_start timestamptz,window_1d_start timestamptz,window_7d_start timestamptz);
+	_, err := db.Exec(`DROP TABLE IF EXISTS api_keys;
+ CREATE TABLE api_keys(id bigint PRIMARY KEY,quota numeric NOT NULL,quota_used numeric NOT NULL,status text,deleted_at timestamptz,updated_at timestamptz,usage_5h numeric,usage_1d numeric,usage_7d numeric,window_5h_start timestamptz,window_1d_start timestamptz,window_7d_start timestamptz);
  CREATE TABLE user_subscriptions(id bigint PRIMARY KEY,daily_usage_usd numeric,weekly_usage_usd numeric,monthly_usage_usd numeric,daily_window_start timestamptz,weekly_window_start timestamptz,monthly_window_start timestamptz,deleted_at timestamptz,updated_at timestamptz);
  INSERT INTO user_subscriptions VALUES(1,0,0,0,NOW()-INTERVAL '1 hour',NOW()-INTERVAL '1 hour',NOW()-INTERVAL '1 hour',NULL,NOW());
  ALTER TABLE accounts ADD COLUMN updated_at timestamptz;

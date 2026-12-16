@@ -16,6 +16,7 @@ var (
 type CodingReservationInput struct {
 	ID                                  string
 	UserID, APIKeyID, AccountID         int64
+	QuotaGroupID                        int64
 	Purpose, Model, Mode, Limit, Weight string
 	StartedAt, Now                      time.Time
 	MinSamples                          int
@@ -30,6 +31,7 @@ type CodingReservation struct {
 	UserID          int64                     `json:"user_id"`
 	APIKeyID        int64                     `json:"-"`
 	AccountID       int64                     `json:"account_id"`
+	QuotaGroupID    *int64                    `json:"quota_group_id,omitempty"`
 	Purpose         string                    `json:"purpose"`
 	Model           string                    `json:"model"`
 	Mode            string                    `json:"mode"`

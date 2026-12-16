@@ -31,6 +31,8 @@ type OfficialPointService struct {
 	mu               sync.Mutex
 	probed           map[int64]time.Time
 	alertedAnomalies map[int64]time.Time
+	isolatedGroups   map[int64]string
+	isolatedGroupsAt time.Time
 	workerMu         sync.Mutex
 	workerCancel     context.CancelFunc
 	workerDone       chan struct{}
@@ -186,7 +188,8 @@ func (s *OfficialPointService) CardsForUserStored(ctx context.Context, userID in
 			}
 			budget := s.Budget(ctx)
 			for _, reading := range readings {
-				cards[reading.Purpose] = codingQuotaResult(reading, budget.ForPurpose(reading.Purpose))
+				key := CodingQuotaPoolKey(reading.Purpose, reading.GroupID)
+				cards[key] = codingQuotaResult(reading, budget.ForPool(reading.Purpose, reading.GroupID))
 			}
 			s.applyCodingActivitiesForReadings(ctx, userID, now, cards, readings)
 			return cards
@@ -202,13 +205,25 @@ func (s *OfficialPointService) CardsForUserStored(ctx context.Context, userID in
 // Blocks reports whether this person's summed Codex or Grok points have reached
 // the per-person cap. A ledger failure blocks instead of granting free usage.
 func (s *OfficialPointService) Blocks(ctx context.Context, userID int64, purpose string) (blocked bool, checked bool) {
+	return s.BlocksForGroup(ctx, userID, purpose, 0)
+}
+
+// BlocksForGroup checks either the shared platform pool (groupID <= 0) or one
+// isolated coding group pool (groupID > 0).
+func (s *OfficialPointService) BlocksForGroup(ctx context.Context, userID int64, purpose string, groupID int64) (blocked bool, checked bool) {
 	if s == nil || s.store == nil {
 		return false, false
 	}
 	if purpose != PurposeOpenAI && purpose != PurposeGrok {
 		return false, false
 	}
-	card := s.pointsForUser(ctx, userID, false)[purpose]
+	key := CodingQuotaPoolKey(purpose, groupID)
+	cards := s.pointsForUser(ctx, userID, false)
+	card, ok := cards[key]
+	if !ok && groupID > 0 {
+		// Fall back to fail-closed error when an enabled isolated pool reading is missing.
+		card = OfficialPointResult{Blocked: true, DataStatus: "error"}
+	}
 	if card.DataStatus == "error" && CodingControlMode(purpose) == "enforce" {
 		return false, true
 	} // Selected-parent admission returns the authoritative 503.
@@ -234,7 +249,8 @@ func (s *OfficialPointService) pointsForUser(ctx context.Context, userID int64, 
 		}
 		budget := s.Budget(ctx)
 		for _, reading := range readings {
-			out[reading.Purpose] = codingQuotaResult(reading, budget.ForPurpose(reading.Purpose))
+			key := CodingQuotaPoolKey(reading.Purpose, reading.GroupID)
+			out[key] = codingQuotaResult(reading, budget.ForPool(reading.Purpose, reading.GroupID))
 		}
 		return out
 	}
@@ -326,6 +342,18 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 	if s.settings != nil {
 		budget = s.settings.GetOfficialPointBudget(ctx)
 	}
+	if isoStore, ok := s.store.(IsolatedCodingGroupStore); ok {
+		if groups, gErr := isoStore.ListIsolatedCodingGroups(ctx); gErr == nil {
+			for i := range groups {
+				if groups[i].Enabled {
+					groups[i].PointBudget = budget.ForPool(groups[i].Purpose, groups[i].GroupID)
+				} else {
+					groups[i].PointBudget = budget.ForPurpose(groups[i].Purpose)
+				}
+			}
+			view.IsolatedGroups = groups
+		}
+	}
 	if ledger, ok := s.store.(CodingQuotaLedger); ok {
 		ids := make([]int64, 0, len(view.Users))
 		for _, user := range view.Users {
@@ -333,11 +361,16 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 		}
 		readings, err := ledger.ReadCodingQuotas(ctx, ids, view.GeneratedAt)
 		byUser := map[int64]map[string]OfficialPointResult{}
+		isolatedReadingsByUser := map[int64][]CodingQuotaReading{}
 		for _, reading := range readings {
 			if byUser[reading.UserID] == nil {
 				byUser[reading.UserID] = map[string]OfficialPointResult{}
 			}
-			byUser[reading.UserID][reading.Purpose] = codingQuotaResult(reading, budget.ForPurpose(reading.Purpose))
+			key := CodingQuotaPoolKey(reading.Purpose, reading.GroupID)
+			byUser[reading.UserID][key] = codingQuotaResult(reading, budget.ForPool(reading.Purpose, reading.GroupID))
+			if reading.GroupID > 0 {
+				isolatedReadingsByUser[reading.UserID] = append(isolatedReadingsByUser[reading.UserID], reading)
+			}
 		}
 		applyMonitorCapacityAccounts(view, readings, err)
 		var meterAnomalies map[int64]CodingMeterAnomaly
@@ -387,7 +420,7 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 					if summaries[v.UserID] == nil {
 						summaries[v.UserID] = map[string]CodingReservationSummary{}
 					}
-					summaries[v.UserID][v.Purpose] = v
+					summaries[v.UserID][CodingQuotaPoolKey(v.Purpose, v.GroupID)] = v
 				}
 			}
 		}
@@ -417,6 +450,44 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 					wallet.ResetsAt = *card.Reset
 				}
 				wallet.PointsObservedAt = card.UpdatedAt
+			}
+			for _, reading := range isolatedReadingsByUser[view.Users[i].ID] {
+				key := CodingQuotaPoolKey(reading.Purpose, reading.GroupID)
+				card := byUser[view.Users[i].ID][key]
+				gid := reading.GroupID
+				wallet := UsageMonitorWallet{
+					Purpose:          key,
+					BasePurpose:      reading.Purpose,
+					GroupID:          &gid,
+					GroupName:        reading.GroupName,
+					LimitAmount:      "0",
+					StoredUsedAmount: "0",
+					EffectiveUsedAmount: "0",
+					StudentPercent:   card.Percent,
+					OfficialPoints:   card.Points,
+					PointBudget:      stringPtr(budget.ForPool(reading.Purpose, reading.GroupID)),
+					ManualPoints:     "0",
+					Period:           "week",
+					Blocked:          card.Blocked,
+					PendingPoints:    card.Pending,
+					DataStatus:       card.DataStatus,
+					PointsObservedAt: card.UpdatedAt,
+				}
+				if summary, ok := summaries[view.Users[i].ID][key]; ok {
+					copied := summary
+					wallet.CodingControl = &copied
+				}
+				if err != nil {
+					wallet.DataStatus = "error"
+					wallet.Blocked = true
+				}
+				if card.PeriodStart != nil {
+					wallet.WindowStart = *card.PeriodStart
+				}
+				if card.Reset != nil {
+					wallet.ResetsAt = *card.Reset
+				}
+				view.Users[i].Wallets = append(view.Users[i].Wallets, wallet)
 			}
 		}
 		return
@@ -476,40 +547,69 @@ func applyMonitorCapacityAccounts(view *UsageMonitorView, readings []CodingQuota
 			}
 		}
 	}
+	type parentUserKey struct {
+		accountID int64
+		userID    int64
+	}
+	type parentUserAgg struct {
+		used           *big.Rat
+		pending        *big.Rat
+		pendingCount   int
+		unmeteredCount int
+		invalid        bool
+	}
+	aggregated := make(map[parentUserKey]*parentUserAgg)
 	for _, reading := range readings {
 		for _, account := range reading.Accounts {
 			parent := parents[account.AccountID]
 			if parent == nil || parent.Purpose != reading.Purpose {
 				continue
 			}
-			idx := -1
-			for j := range parent.Users {
-				if parent.Users[j].UserID == reading.UserID {
-					idx = j
-					break
-				}
+			key := parentUserKey{accountID: account.AccountID, userID: reading.UserID}
+			agg := aggregated[key]
+			if agg == nil {
+				agg = &parentUserAgg{used: new(big.Rat), pending: new(big.Rat)}
+				aggregated[key] = agg
 			}
-			if idx < 0 {
-				idx = len(parent.Users)
-				parent.Users = append(parent.Users, UsageMonitorParentUser{UserID: reading.UserID, GatewayActualCost: "0"})
-			}
-			row := &parent.Users[idx]
 			used, usedOK := parseDecimal(account.Used)
 			pending, pendingOK := parseDecimal(account.Pending)
 			if !usedOK || !pendingOK {
-				row.LedgerStatus = "error"
+				agg.invalid = true
 				continue
 			}
-			row.LedgerSettled = stringPtr(account.Used)
-			row.LedgerPending = stringPtr(account.Pending)
-			row.LedgerPoints = stringPtr(formatFixedHalfAway(new(big.Rat).Add(used, pending), 8))
-			row.LedgerStatus = "current"
-			if account.PendingCount > 0 {
-				row.LedgerStatus = "pending"
+			agg.used.Add(agg.used, used)
+			agg.pending.Add(agg.pending, pending)
+			agg.pendingCount += account.PendingCount
+			agg.unmeteredCount += account.UnmeteredCount
+		}
+	}
+	for key, agg := range aggregated {
+		parent := parents[key.accountID]
+		idx := -1
+		for j := range parent.Users {
+			if parent.Users[j].UserID == key.userID {
+				idx = j
+				break
 			}
-			if account.UnmeteredCount > 0 {
-				row.LedgerStatus = "partial"
-			}
+		}
+		if idx < 0 {
+			idx = len(parent.Users)
+			parent.Users = append(parent.Users, UsageMonitorParentUser{UserID: key.userID, GatewayActualCost: "0"})
+		}
+		row := &parent.Users[idx]
+		if agg.invalid {
+			row.LedgerStatus = "error"
+			continue
+		}
+		row.LedgerSettled = stringPtr(formatFixedHalfAway(agg.used, 8))
+		row.LedgerPending = stringPtr(formatFixedHalfAway(agg.pending, 8))
+		row.LedgerPoints = stringPtr(formatFixedHalfAway(new(big.Rat).Add(agg.used, agg.pending), 8))
+		row.LedgerStatus = "current"
+		if agg.pendingCount > 0 {
+			row.LedgerStatus = "pending"
+		}
+		if agg.unmeteredCount > 0 {
+			row.LedgerStatus = "partial"
 		}
 	}
 	for i := range view.Parents {

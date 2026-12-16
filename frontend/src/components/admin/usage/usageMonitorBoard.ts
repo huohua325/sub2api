@@ -13,6 +13,7 @@ export type AttentionItem =
       kind: 'person'
       userId: number
       purpose: string
+      label?: string
       used: string
       cap: string
     }
@@ -110,18 +111,19 @@ export function attentionItems(
 ): AttentionItem[] {
   const items: AttentionItem[] = []
   for (const user of sortMonitorUsers(users)) {
-    for (const purpose of ['openai', 'grok', 'experiment']) {
-      const wallet = user.wallets.find((item) => item.purpose === purpose)
+    const orderedWallets = orderedUserWallets(user.wallets)
+    for (const wallet of orderedWallets) {
       const status = purposeStatus(wallet)
-      if (!wallet || status === 'ok') continue
+      if (status === 'ok') continue
       items.push({
-        id: `person-${user.id}-${purpose}`,
+        id: `person-${user.id}-${wallet.purpose}`,
         tone: status,
         kind: 'person',
         userId: user.id,
-        purpose,
-        used: purpose === 'experiment' ? wallet.effective_used_amount : (wallet.official_points || ''),
-        cap: purpose === 'experiment' ? wallet.limit_amount : (wallet.point_budget || ''),
+        purpose: wallet.purpose,
+        label: wallet.group_name,
+        used: wallet.purpose === 'experiment' ? wallet.effective_used_amount : (wallet.official_points || ''),
+        cap: wallet.purpose === 'experiment' ? wallet.limit_amount : (wallet.point_budget || ''),
       })
     }
   }
@@ -197,7 +199,10 @@ export function changedMonitorKeys(
   const prevUsers = new Map(previous.users.map((user) => [user.id, user]))
   for (const user of next.users) {
     const before = prevUsers.get(user.id)
-    for (const purpose of ['openai', 'grok', 'experiment']) {
+    const purposes = new Set<string>(['openai', 'grok', 'experiment'])
+    for (const wallet of user.wallets) purposes.add(wallet.purpose)
+    for (const wallet of before?.wallets || []) purposes.add(wallet.purpose)
+    for (const purpose of purposes) {
       const oldWallet = before?.wallets.find((wallet) => wallet.purpose === purpose)
       const nextWallet = user.wallets.find((wallet) => wallet.purpose === purpose)
       const percentChanged = (oldWallet?.student_percent ?? null) !== (nextWallet?.student_percent ?? null)
@@ -206,6 +211,21 @@ export function changedMonitorKeys(
     }
   }
   return keys
+}
+
+function orderedUserWallets(wallets: UsageMonitorWallet[]): UsageMonitorWallet[] {
+  const rank = (purpose: string): number => {
+    if (purpose === 'openai') return 0
+    if (purpose.startsWith('group:')) return 1
+    if (purpose === 'grok') return 2
+    if (purpose === 'experiment') return 3
+    return 4
+  }
+  return [...wallets].sort((a, b) => {
+    const diff = rank(a.purpose) - rank(b.purpose)
+    if (diff !== 0) return diff
+    return (a.group_id ?? 0) - (b.group_id ?? 0) || a.purpose.localeCompare(b.purpose)
+  })
 }
 
 export interface RechargeCountdown {

@@ -26,7 +26,7 @@
 
     <div v-else>
       <p v-if="failed" class="quota-board-stale" role="status">{{ t('dashboard.ruler.stale') }}</p>
-      <div class="quota-board-grid">
+      <div class="quota-board-grid" :class="{ 'is-four-plus': meters.length >= 4 }">
       <article
         v-for="meter in meters"
         :key="meter.id"
@@ -126,8 +126,14 @@ watch(() => (props.allowances ?? []).filter((row) => {
 }, { immediate: true })
 
 const meters = computed(() => {
-  const built = purposeOrder.map((id) => {
-    const row = (props.allowances ?? []).find((item) => item.purpose === id)
+  const rows = props.allowances ?? []
+  const isolatedIds = rows
+    .filter((item) => item.purpose.startsWith('group:'))
+    .sort((a, b) => (a.group_id ?? 0) - (b.group_id ?? 0) || a.purpose.localeCompare(b.purpose))
+    .map((item) => item.purpose)
+  const orderedIds: string[] = ['openai', ...isolatedIds, 'grok', 'experiment']
+  const built = orderedIds.map((id) => {
+    const row = rows.find((item) => item.purpose === id)
     const usesDisplay = row != null && Object.prototype.hasOwnProperty.call(row, 'display_percent')
     const missing = !row || (usesDisplay && row.display_percent == null) || row.data_status === 'error'
     const rawPercent = usesDisplay ? (row?.display_percent ?? 0) : ratioPercent(row)
@@ -139,7 +145,7 @@ const meters = computed(() => {
       id,
       row,
       dataState: missing ? t('dashboard.ruler.missing') : props.failed ? t('dashboard.ruler.stale') : t(`dashboard.ruler.states.${row?.data_status ?? 'current'}`),
-      title: t(`dashboard.purpose.${id}`),
+      title: row?.group_name || t(`dashboard.purpose.${id}`),
       missing,
       percent,
       amount: missing ? '' : amountLine(id, row),
@@ -199,7 +205,7 @@ function rawExhausted(row: PurposeAllowanceItem | undefined): boolean {
   return row.used_amount != null && row.limit_amount != null && row.limit_amount >= 0 && row.used_amount >= row.limit_amount
 }
 
-function amountLine(id: (typeof purposeOrder)[number], row: PurposeAllowanceItem | undefined): string {
+function amountLine(id: string, row: PurposeAllowanceItem | undefined): string {
   if (id !== 'experiment' || row?.used_amount == null || row.limit_amount == null) return ''
   return `${formatNumber(row.used_amount)} / ${formatNumber(row.limit_amount)} ${t('dashboard.purpose.yuan')}`
 }
@@ -254,6 +260,7 @@ function countdown(iso: string | undefined, offset: number): string {
 .quota-board-reload { flex: 0 0 auto; min-height: 44px; border: 1px solid rgb(var(--color-line)); border-radius: 10px; background: rgb(var(--color-surface)); padding: 0 14px; color: rgb(var(--color-muted)); font-size: 12px; cursor: pointer; }
 .quota-board-reload:hover { color: rgb(var(--color-brand)); border-color: rgb(var(--color-brand) / .4); }
 .quota-board-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; padding: 18px 12px 24px; }
+.quota-board-grid.is-four-plus { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
 .quota-meter { min-width: 0; padding: 8px 24px; position: relative; }
 .quota-meter + .quota-meter { border-left: 1px solid rgb(var(--color-line) / .65); }
 .quota-meter-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
@@ -261,6 +268,7 @@ function countdown(iso: string | undefined, offset: number): string {
 .quota-meter-name::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: rgb(var(--color-brand)); margin-right: 8px; }
 .quota-meter:nth-child(2) .quota-meter-name::before { background: #2795a5; }
 .quota-meter:nth-child(3) .quota-meter-name::before { background: #9570c8; }
+.quota-meter:nth-child(4) .quota-meter-name::before { background: #d97706; }
 .quota-badge { font-size: 10px; padding: 4px 7px; border-radius: 6px; font-weight: 500; line-height: 1.4; }
 .quota-badge.is-ok { color: rgb(var(--color-success)); background: rgb(var(--color-success) / .08); }
 .quota-badge.is-near { color: rgb(var(--color-warning)); background: rgb(var(--color-warning) / .08); }

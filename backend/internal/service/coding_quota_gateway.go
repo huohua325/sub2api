@@ -111,7 +111,8 @@ func prepareCodingRequest(ctx context.Context, c *gin.Context, points *OfficialP
 	if account.ParentAccountID != nil {
 		parentID = *account.ParentAccountID
 	}
-	in := CodingReservationInput{UserID: key.UserID, APIKeyID: key.ID, AccountID: parentID, Purpose: purpose, Model: model, Weight: weight, Mode: mode, StartedAt: time.Now().UTC(), Limit: points.Budget(ctx).ForPurpose(purpose), MinSamples: codingPositiveEnv("SUB2API_CODING_QUOTA_MIN_SAMPLES", 20), MaxAge: time.Duration(codingPositiveEnv("SUB2API_CODING_QUOTA_MAX_AGE_SECONDS", 1200)) * time.Second}
+	quotaGroupID := points.IsolatedGroupID(ctx, key.Group)
+	in := CodingReservationInput{UserID: key.UserID, APIKeyID: key.ID, AccountID: parentID, QuotaGroupID: quotaGroupID, Purpose: purpose, Model: model, Weight: weight, Mode: mode, StartedAt: time.Now().UTC(), Limit: points.Budget(ctx).ForPool(purpose, quotaGroupID), MinSamples: codingPositiveEnv("SUB2API_CODING_QUOTA_MIN_SAMPLES", 20), MaxAge: time.Duration(codingPositiveEnv("SUB2API_CODING_QUOTA_MAX_AGE_SECONDS", 1200)) * time.Second}
 	if at := OpenAIPricingAtFromContext(ctx); !at.IsZero() {
 		in.StartedAt = at
 	} else if at := GatewayTokenRequestPricingAtFromContext(ctx); !at.IsZero() {

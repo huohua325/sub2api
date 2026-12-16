@@ -31,15 +31,22 @@
         <UsageMonitorCaps
           :openai="capOpenai"
           :grok="capGrok"
+          :group-caps="capGroups"
+          :isolated-groups="isolatedGroups"
           :saving="capSaving"
+          :toggling-group-id="togglingGroupId"
           :status="capStatus"
           :error="capError"
+          :isolated-status="isolatedStatus"
+          :isolated-error="isolatedError"
           @save="saveCaps"
+          @toggle-isolated="toggleIsolatedGroup"
         />
         <CodexResetPanel @changed="reload" />
         <PurposeWalletTable
           :users="users"
           :parents="parents"
+          :isolated-groups="isolatedGroups"
           :highlight-user-id="highlightUserId"
           :changed-keys="changedKeys"
           :now="nowTick"
@@ -97,7 +104,9 @@ import { list as listUsage } from '@/api/admin/usage'
 import {
   getUsageMonitor,
   listPurposeAdjustments,
+  setIsolatedCodingGroup,
   usageMonitorErrorText,
+  type IsolatedCodingGroup,
   type PurposeAdjustmentAudit,
   type UsageMonitorUser,
   type UsageMonitorView,
@@ -130,9 +139,13 @@ const recent = ref<AdminUsageLog[]>([])
 const recentError = ref('')
 const capOpenai = ref('50')
 const capGrok = ref('30')
+const capGroups = ref<Record<string, string>>({})
 const capSaving = ref(false)
 const capStatus = ref('')
 const capError = ref('')
+const togglingGroupId = ref<number | null>(null)
+const isolatedStatus = ref('')
+const isolatedError = ref('')
 const capsReady = ref(false)
 const capsLoaded = ref(false)
 const nowTick = ref(Date.now())
@@ -148,6 +161,7 @@ let reloadedTimer = 0
 const liveSeconds = USAGE_MONITOR_LIVE_MS / 1000
 const parents = computed(() => monitor.value?.parents || [])
 const users = computed(() => monitor.value?.users || [])
+const isolatedGroups = computed(() => monitor.value?.isolated_groups || [])
 const highlightUserId = computed(() => parseUserQuery(route.query.user))
 const attention = computed(() => attentionItems(parents.value, users.value))
 const adjustWallet = computed<UsageMonitorWallet | null>(() => {
@@ -192,10 +206,23 @@ function budgetFrom(purpose: string): string {
 }
 
 function seedCapsFromMonitor() {
-  if (capsReady.value || !capsLoaded.value || !monitor.value) return
-  capOpenai.value = budgetFrom('openai')
-  capGrok.value = budgetFrom('grok')
-  capsReady.value = true
+  if (!capsLoaded.value || !monitor.value) return
+  if (!capsReady.value) {
+    capOpenai.value = budgetFrom('openai')
+    capGrok.value = budgetFrom('grok')
+    capsReady.value = true
+  }
+  const nextGroups = { ...capGroups.value }
+  let changed = false
+  for (const group of isolatedGroups.value) {
+    if (!group.enabled) continue
+    const key = String(group.group_id)
+    if (!nextGroups[key] && group.point_budget) {
+      nextGroups[key] = group.point_budget
+      changed = true
+    }
+  }
+  if (changed) capGroups.value = nextGroups
 }
 
 async function loadCaps() {
@@ -205,6 +232,7 @@ async function loadCaps() {
     if (!budget) return
     capOpenai.value = budget.openai || '50'
     capGrok.value = budget.grok || '30'
+    capGroups.value = { ...(budget.groups || {}) }
     capsReady.value = true
     capError.value = ''
   } catch (error) {
@@ -215,19 +243,28 @@ async function loadCaps() {
   }
 }
 
-async function saveCaps(next: { openai: string; grok: string }) {
+async function saveCaps(next: { openai: string; grok: string; groups?: Record<string, string> }) {
   capSaving.value = true
   capError.value = ''
   capStatus.value = ''
   try {
+    const budgetPayload: { openai: string; grok: string; groups?: Record<string, string> } = {
+      openai: next.openai,
+      grok: next.grok,
+    }
+    if (next.groups && Object.keys(next.groups).length > 0) {
+      budgetPayload.groups = next.groups
+    }
     const updated = await updateSettings({
-      official_point_budget: {
-        openai: next.openai,
-        grok: next.grok,
-      },
+      official_point_budget: budgetPayload,
     })
     capOpenai.value = updated.official_point_budget?.openai || next.openai
     capGrok.value = updated.official_point_budget?.grok || next.grok
+    if (updated.official_point_budget?.groups) {
+      capGroups.value = { ...updated.official_point_budget.groups }
+    } else if (next.groups) {
+      capGroups.value = { ...next.groups }
+    }
     capsReady.value = true
     capStatus.value = t('admin.usageMonitor.capsSaved')
     await loadMonitor(true)
@@ -235,6 +272,21 @@ async function saveCaps(next: { openai: string; grok: string }) {
     capError.value = usageMonitorErrorText(error) || t('admin.usageMonitor.capsFailed')
   } finally {
     capSaving.value = false
+  }
+}
+
+async function toggleIsolatedGroup(group: IsolatedCodingGroup, enabled: boolean) {
+  togglingGroupId.value = group.group_id
+  isolatedError.value = ''
+  isolatedStatus.value = ''
+  try {
+    await setIsolatedCodingGroup(group.group_id, enabled)
+    isolatedStatus.value = t('admin.usageMonitor.isolatedGroupsUpdated', { name: group.name })
+    await Promise.all([loadMonitor(true), loadCaps()])
+  } catch (error) {
+    isolatedError.value = usageMonitorErrorText(error) || t('admin.usageMonitor.isolatedGroupsFailed')
+  } finally {
+    togglingGroupId.value = null
   }
 }
 

@@ -24,6 +24,18 @@ function date(value: string) {
   return new Date(value).toLocaleString()
 }
 
+function quotaKey(quota: PersonalQuota) {
+  return `${quota.purpose}:${quota.group_id ?? 0}`
+}
+
+function quotaTestId(quota: PersonalQuota) {
+  return quota.group_id ? `purpose-reset-group-${quota.group_id}` : `purpose-reset-${quota.purpose}`
+}
+
+function quotaLabel(item: { purpose: string; group_name?: string }) {
+  return item.group_name || t(`admin.users.personalQuota.${item.purpose}`)
+}
+
 async function load() {
   const token = ++generation
   const userId = props.userId
@@ -62,9 +74,13 @@ async function reset() {
   if (!selected.value || submitting.value || !note.value.trim()) return
   const userId = props.userId
   const token = generation
-  const input = submitted.value ?? {
-    id: crypto.randomUUID(), purpose: selected.value.purpose,
-    period_end: selected.value.period_end, note: note.value.trim(), confirm: true as const,
+  const input: PersonalQuotaResetInput = submitted.value ?? {
+    id: crypto.randomUUID(),
+    purpose: selected.value.purpose,
+    ...(selected.value.group_id ? { group_id: selected.value.group_id } : {}),
+    period_end: selected.value.period_end,
+    note: note.value.trim(),
+    confirm: true as const,
   }
   submitted.value = input
   submitting.value = true
@@ -106,18 +122,18 @@ async function reset() {
       <button type="button" class="btn btn-secondary ml-2" @click="load">{{ t('admin.users.personalQuota.retry') }}</button>
     </div>
     <template v-else>
-      <div v-for="quota in quotas" :key="quota.purpose" class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
+      <div v-for="quota in quotas" :key="quotaKey(quota)" class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
         <div class="min-w-0 text-sm">
-          <p class="font-medium">{{ t(`admin.users.personalQuota.${quota.purpose}`) }}</p>
+          <p class="font-medium">{{ quotaLabel(quota) }}</p>
           <p class="text-gray-500">{{ t('admin.users.personalQuota.usage', { used: Number(quota.used).toFixed(2), pending: Number(quota.pending).toFixed(2), unit: t(`admin.users.personalQuota.${quota.purpose === 'experiment' ? 'yuan' : 'points'}`) }) }}</p>
           <p class="text-gray-500">{{ t('admin.users.personalQuota.ends', { date: date(quota.period_end) }) }}</p>
         </div>
-        <button type="button" class="btn btn-secondary text-sm" :data-testid="`purpose-reset-${quota.purpose}`" :disabled="submitting || !!selected" @click="choose(quota)">
+        <button type="button" class="btn btn-secondary text-sm" :data-testid="quotaTestId(quota)" :disabled="submitting || !!selected" @click="choose(quota)">
           {{ t(`admin.users.personalQuota.${quota.purpose === 'experiment' ? 'resetMonth' : 'resetWeek'}`) }}
         </button>
       </div>
       <form v-if="selected" class="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-600 dark:bg-amber-900/20" @submit.prevent="reset">
-        <p class="font-medium">{{ t('admin.users.personalQuota.confirm', { email, purpose: t(`admin.users.personalQuota.${selected.purpose}`) }) }}</p>
+        <p class="font-medium">{{ t('admin.users.personalQuota.confirm', { email, purpose: quotaLabel(selected) }) }}</p>
         <p>{{ t('admin.users.personalQuota.keepEnd', { date: date(selected.period_end) }) }}</p>
         <label class="block">
           <span>{{ t('admin.users.personalQuota.reason') }}</span>
@@ -133,7 +149,7 @@ async function reset() {
         <summary class="cursor-pointer font-medium">{{ t('admin.users.personalQuota.history') }}</summary>
         <ul class="mt-2 space-y-2">
           <li v-for="event in events" :key="event.id" class="break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
-            <p>{{ t(`admin.users.personalQuota.${event.purpose}`) }} · {{ date(event.created_at) }} · {{ t('admin.users.personalQuota.actor', { id: event.actor_user_id }) }}</p>
+            <p>{{ quotaLabel(event) }} · {{ date(event.created_at) }} · {{ t('admin.users.personalQuota.actor', { id: event.actor_user_id }) }}</p>
             <p class="whitespace-pre-wrap">{{ event.note }}</p>
             <p class="text-gray-500">{{ t('admin.users.personalQuota.ends', { date: date(event.period_end) }) }}</p>
           </li>

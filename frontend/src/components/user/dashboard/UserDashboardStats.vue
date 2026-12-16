@@ -1,6 +1,10 @@
 <template>
-  <!-- Purpose wallets sit on their own row so the three uses stay together. -->
-  <div v-if="purposeMeters.length" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+  <!-- Purpose wallets sit on their own row so the uses stay together. -->
+  <div
+    v-if="purposeMeters.length"
+    class="grid grid-cols-1 gap-4"
+    :class="purposeMeters.length >= 4 ? 'sm:grid-cols-2 xl:grid-cols-4' : 'sm:grid-cols-3'"
+  >
     <div
       v-for="meter in purposeMeters"
       :key="meter.id"
@@ -456,17 +460,21 @@ function platformQuota(platform: string) {
   return codexQuotaPoints(row)
 }
 
-const purposeOrder = ['openai', 'grok', 'experiment'] as const
-
 const purposeMeters = computed(() => {
   const rows = props.purposeAllowances ?? []
   if (rows.length === 0) return []
-  const style = {
+  const style: Record<string, { iconWrap: string; icon: string; value: string }> = {
     openai: { iconWrap: 'bg-emerald-100 dark:bg-emerald-900/30', icon: 'text-emerald-600 dark:text-emerald-400', value: 'text-emerald-600 dark:text-emerald-400' },
     grok: { iconWrap: 'bg-amber-100 dark:bg-amber-900/30', icon: 'text-amber-600 dark:text-amber-400', value: 'text-amber-600 dark:text-amber-400' },
     experiment: { iconWrap: 'bg-sky-100 dark:bg-sky-900/30', icon: 'text-sky-600 dark:text-sky-400', value: 'text-sky-600 dark:text-sky-400' },
+    isolated: { iconWrap: 'bg-teal-100 dark:bg-teal-900/30', icon: 'text-teal-600 dark:text-teal-400', value: 'text-teal-600 dark:text-teal-400' },
   }
-  return purposeOrder.map((id) => {
+  const isolatedIds = rows
+    .filter((item) => item.purpose.startsWith('group:'))
+    .sort((a, b) => (a.group_id ?? 0) - (b.group_id ?? 0) || a.purpose.localeCompare(b.purpose))
+    .map((item) => item.purpose)
+  const orderedIds: string[] = ['openai', ...isolatedIds, 'grok', 'experiment']
+  return orderedIds.map((id) => {
     const row = rows.find((item) => item.purpose === id)
     const limit = row?.limit_amount ?? 0
     const used = row?.used_amount ?? 0
@@ -476,9 +484,10 @@ const purposeMeters = computed(() => {
     const percent = usesDisplay
       ? (row?.display_percent ?? 0)
       : (limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0)
+    const visual = style[id] ?? style.isolated
     return {
       id,
-      title: t(`dashboard.purpose.${id}`),
+      title: row?.group_name || t(`dashboard.purpose.${id}`),
       used,
       limit,
       percent,
@@ -490,7 +499,7 @@ const purposeMeters = computed(() => {
         ? `${formatAmount(used)} / ${formatAmount(limit)}`
         : '',
       resetsAt: missing ? undefined : row?.resets_at,
-      ...style[id],
+      ...visual,
     }
   })
 })

@@ -12,6 +12,7 @@ import (
 type CodingReservationSummary struct {
 	UserID        int64      `json:"user_id"`
 	Purpose       string     `json:"purpose"`
+	GroupID       int64      `json:"group_id,omitempty"`
 	Settled       string     `json:"settled"`
 	Pending       string     `json:"pending"`
 	Reserved      string     `json:"reserved"`
@@ -64,9 +65,13 @@ func (s *OfficialPointService) applyCodingActivitiesForReadings(ctx context.Cont
 		return
 	}
 	for _, row := range rows {
-		card := cards[row.Purpose]
+		key := CodingQuotaPoolKey(row.Purpose, row.GroupID)
+		card, ok := cards[key]
+		if !ok {
+			continue
+		}
 		card.ActivityStatus = row.ActivityStatus()
-		cards[row.Purpose] = card
+		cards[key] = card
 	}
 }
 

@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   getUsageMonitor: vi.fn(),
   listPurposeAdjustments: vi.fn(),
   adjustPurposeWallet: vi.fn(),
+  setIsolatedCodingGroup: vi.fn(),
 }))
 
 const settingsApi = vi.hoisted(() => ({
@@ -52,6 +53,7 @@ vi.mock('@/api/admin/usageMonitor', async () => {
     getUsageMonitor: api.getUsageMonitor,
     listPurposeAdjustments: api.listPurposeAdjustments,
     adjustPurposeWallet: api.adjustPurposeWallet,
+    setIsolatedCodingGroup: api.setIsolatedCodingGroup,
     listCodexResets: vi.fn(async () => []),
   }
 })
@@ -645,6 +647,85 @@ describe('usage monitor page query', () => {
     })
     expect(payload).not.toHaveProperty('purpose_allowance_policy')
     expect(wrapper.get('[data-testid="cap-status"]').text()).toContain('已保存')
+  })
+
+  it('supports isolated coding group caps above 100, toggles, table column and attention labels', async () => {
+    api.getUsageMonitor.mockReset()
+    api.setIsolatedCodingGroup.mockReset()
+    api.setIsolatedCodingGroup.mockResolvedValue({
+      group_id: 19,
+      name: 'Codex Plus（内测）',
+      platform: 'openai',
+      purpose: 'openai',
+      is_exclusive: true,
+      enabled: false,
+      point_budget: '50',
+    })
+    settingsApi.getSettings.mockResolvedValueOnce({
+      official_point_budget: { openai: '50', grok: '30', groups: { '19': '100' } },
+      official_point_student_percent: true,
+    })
+    api.getUsageMonitor.mockResolvedValue({
+      generated_at: '2026-12-16T15:00:00Z',
+      disclaimer: 'gateway_observed_only',
+      isolated_groups: [
+        {
+          group_id: 19,
+          name: 'Codex Plus（内测）',
+          platform: 'openai',
+          purpose: 'openai',
+          is_exclusive: true,
+          enabled: true,
+          point_budget: '100',
+        },
+      ],
+      parents: [parent()],
+      users: [
+        user({
+          id: 2,
+          email: 'admin@example',
+          username: 'admin',
+          role: 'admin',
+          wallets: [
+            wallet({ purpose: 'openai', official_points: '10', point_budget: '50', student_percent: 20 }),
+            wallet({
+              purpose: 'group:19',
+              base_purpose: 'openai',
+              group_id: 19,
+              group_name: 'Codex Plus（内测）',
+              official_points: '105',
+              point_budget: '100',
+              student_percent: 100,
+              blocked: true,
+            }),
+          ],
+        }),
+      ],
+    })
+    const wrapper = await mountPage()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="usage-monitor-attention"]').text()).toContain('admin@example 的 Codex Plus（内测） 已到上限，105 / 100 点')
+    expect(wrapper.get('[data-testid="student-percent-2-group:19"]').text()).toBe('100%')
+    expect(wrapper.text()).toContain('Codex Plus（内测）')
+
+    settingsApi.updateSettings.mockClear()
+    await wrapper.get('[data-testid="cap-group-19"]').setValue('150')
+    await wrapper.get('[data-testid="cap-save"]').trigger('click')
+    const confirmCapBtn = wrapper.findAll('button').find((item) => item.text() === '确认')
+    expect(confirmCapBtn).toBeTruthy()
+    await confirmCapBtn!.trigger('click')
+    await flushPromises()
+    expect(settingsApi.updateSettings).toHaveBeenCalledWith({
+      official_point_budget: { openai: '50', grok: '30', groups: { '19': '150' } },
+    })
+
+    await wrapper.get('[data-testid="isolated-group-toggle-19"]').trigger('click')
+    const confirmToggleBtn = wrapper.findAll('button').find((item) => item.text() === '确认')
+    expect(confirmToggleBtn).toBeTruthy()
+    await confirmToggleBtn!.trigger('click')
+    await flushPromises()
+    expect(api.setIsolatedCodingGroup).toHaveBeenCalledWith(19, false)
   })
 })
 

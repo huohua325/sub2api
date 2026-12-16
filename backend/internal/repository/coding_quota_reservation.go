@@ -87,7 +87,7 @@ func (r *UsageMonitorRepository) ReserveCodingQuota(ctx context.Context, in serv
 	}
 	var reading *service.CodingQuotaReading
 	for i := range readings {
-		if readings[i].Purpose == in.Purpose {
+		if readings[i].Purpose == in.Purpose && readings[i].GroupID == in.QuotaGroupID {
 			reading = &readings[i]
 			break
 		}
@@ -110,7 +110,7 @@ func (r *UsageMonitorRepository) ReserveCodingQuota(ctx context.Context, in serv
  COUNT(*) FILTER(WHERE state IN('reserved','sent','handoff')),
  COUNT(*) FILTER(WHERE (state='unresolved' OR NOT reliable OR estimated_points IS NULL) AND started_at>=$3 AND started_at<$4),
  COUNT(*) FILTER(WHERE state='unresolved' AND started_at>=$3 AND started_at<$4)
- FROM coding_quota_reservations r WHERE user_id=$1 AND purpose=$2 AND id<>$5 AND state IN('reserved','sent','handoff','unresolved')`, in.UserID, in.Purpose, reading.Start, reading.End, in.ID, in.Now).Scan(&reserved, &active, &unknown, &unresolved)
+ FROM coding_quota_reservations r WHERE user_id=$1 AND purpose=$2 AND COALESCE(r.quota_group_id,0)=$7 AND id<>$5 AND state IN('reserved','sent','handoff','unresolved')`, in.UserID, in.Purpose, reading.Start, reading.End, in.ID, in.Now, in.QuotaGroupID).Scan(&reserved, &active, &unknown, &unresolved)
 	if err != nil {
 		return out, err
 	}
@@ -189,12 +189,16 @@ func (r *UsageMonitorRepository) ReserveCodingQuota(ctx context.Context, in serv
 	if re == nil {
 		rateArg = multiplier.String()
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO coding_quota_reservations(id,user_id,api_key_id,account_id,purpose,model,mode,admission_mode,reason,estimated_points,rate,sample_count,reliable,would_allow,started_at,observed_at,window_end,heartbeat_at,expires_at,updated_at)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$18)
- ON CONFLICT(id) DO UPDATE SET account_id=EXCLUDED.account_id,model=EXCLUDED.model,estimated_points=EXCLUDED.estimated_points,
+	var quotaGroupArg any
+	if in.QuotaGroupID > 0 {
+		quotaGroupArg = in.QuotaGroupID
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO coding_quota_reservations(id,user_id,api_key_id,account_id,quota_group_id,purpose,model,mode,admission_mode,reason,estimated_points,rate,sample_count,reliable,would_allow,started_at,observed_at,window_end,heartbeat_at,expires_at,updated_at)
+ VALUES($1,$2,$3,$4,$20,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$18)
+ ON CONFLICT(id) DO UPDATE SET account_id=EXCLUDED.account_id,quota_group_id=EXCLUDED.quota_group_id,model=EXCLUDED.model,estimated_points=EXCLUDED.estimated_points,
  rate=EXCLUDED.rate,sample_count=EXCLUDED.sample_count,reliable=EXCLUDED.reliable,admission_mode=EXCLUDED.admission_mode,reason=EXCLUDED.reason,
  would_allow=EXCLUDED.would_allow,observed_at=EXCLUDED.observed_at,window_end=EXCLUDED.window_end,heartbeat_at=EXCLUDED.heartbeat_at,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at
- WHERE coding_quota_reservations.state IN('reserved','sent')`, in.ID, in.UserID, in.APIKeyID, in.AccountID, in.Purpose, in.Model, in.Mode, mode, reason, estimate, rateArg, samples, reliable, allowed, in.StartedAt, observedArg, endArg, in.Now, in.Now.Add(120*time.Second))
+ WHERE coding_quota_reservations.state IN('reserved','sent')`, in.ID, in.UserID, in.APIKeyID, in.AccountID, in.Purpose, in.Model, in.Mode, mode, reason, estimate, rateArg, samples, reliable, allowed, in.StartedAt, observedArg, endArg, in.Now, in.Now.Add(120*time.Second), quotaGroupArg)
 	if err != nil {
 		return out, err
 	}
@@ -320,8 +324,20 @@ func (r *UsageMonitorRepository) ListCodingReservations(ctx context.Context, q s
 	if q.Limit > 100 {
 		q.Limit = 100
 	}
-	if q.Purpose != "" && q.Purpose != "openai" && q.Purpose != "grok" {
-		return out, infraerrors.BadRequest("INVALID_QUOTA_QUERY", "invalid purpose")
+	var filterPurpose string
+	var filterGroup bool
+	var filterGroupID int64
+	if q.Purpose != "" {
+		if q.Purpose == "openai" || q.Purpose == "grok" {
+			filterPurpose = q.Purpose
+			filterGroup = true
+			filterGroupID = 0
+		} else if gid, ok := service.ParseCodingQuotaPoolKey(q.Purpose); ok {
+			filterGroup = true
+			filterGroupID = gid
+		} else {
+			return out, infraerrors.BadRequest("INVALID_QUOTA_QUERY", "invalid purpose")
+		}
 	}
 	if q.State != "" && !strings.Contains("|reserved|sent|handoff|captured|released|unresolved|", "|"+q.State+"|") {
 		return out, infraerrors.BadRequest("INVALID_QUOTA_QUERY", "invalid state")
@@ -344,7 +360,8 @@ func (r *UsageMonitorRepository) ListCodingReservations(ctx context.Context, q s
 		id = parts[1]
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT `+reservationDetailJSON+` FROM coding_quota_reservations r WHERE ($1::bigint=0 OR user_id=$1) AND ($2='' OR purpose=$2) AND ($3='' OR state=$3)
- AND (started_at,id)<($4,$5) ORDER BY started_at DESC,id DESC LIMIT $6`, q.UserID, q.Purpose, q.State, at, id, q.Limit+1)
+ AND (NOT $7::boolean OR COALESCE(r.quota_group_id,0)=$8::bigint)
+ AND (started_at,id)<($4,$5) ORDER BY started_at DESC,id DESC LIMIT $6`, q.UserID, filterPurpose, q.State, at, id, q.Limit+1, filterGroup, filterGroupID)
 	if err != nil {
 		return out, err
 	}

@@ -87,9 +87,22 @@ export interface UsageMonitorRequestCount {
   count: number
 }
 
-export interface UsageMonitorWallet {
- coding_control?: CodingReservationSummary | null
+export interface IsolatedCodingGroup {
+  group_id: number
+  name: string
+  platform: string
   purpose: string
+  is_exclusive: boolean
+  enabled: boolean
+  point_budget?: string
+}
+
+export interface UsageMonitorWallet {
+  coding_control?: CodingReservationSummary | null
+  purpose: string
+  base_purpose?: string
+  group_id?: number
+  group_name?: string
   limit_amount: string
   stored_used_amount: string
   effective_used_amount: string
@@ -121,6 +134,7 @@ export interface UsageMonitorView {
   disclaimer: string
   parents: UsageMonitorParent[]
   users: UsageMonitorUser[]
+  isolated_groups?: IsolatedCodingGroup[]
 }
 
 export interface PurposeAdjustmentAudit {
@@ -214,6 +228,7 @@ export async function listPurposeAdjustments(params: PurposeAdjustmentQuery = {}
 export interface CodingReservationSummary {
  user_id: number
  purpose: string
+ group_id?: number
  settled: string
  pending: string
  reserved: string
@@ -471,6 +486,24 @@ export async function setParentPointWeight(
   const { data } = await apiClient.post<SetParentPointWeightResult>(
     `/admin/usage-monitor/parents/${accountId}/point-weight`,
     body,
+  )
+  return data
+}
+
+export async function listIsolatedCodingGroups(): Promise<IsolatedCodingGroup[]> {
+  const { data } = await apiClient.get<{ items: IsolatedCodingGroup[] }>(
+    '/admin/usage-monitor/isolated-groups',
+  )
+  return data.items || []
+}
+
+export async function setIsolatedCodingGroup(
+  groupId: number,
+  enabled: boolean,
+): Promise<IsolatedCodingGroup> {
+  const { data } = await apiClient.put<IsolatedCodingGroup>(
+    `/admin/usage-monitor/isolated-groups/${groupId}`,
+    { enabled },
   )
   return data
 }
