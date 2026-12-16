@@ -109,7 +109,7 @@ VALUES
 			require.Equal(t, "12.00000000", row.Used)
 		}
 		if row.Purpose == service.PurposeOpenAI && row.GroupID == 19 {
-			require.Equal(t, "0.00000000", row.Used)
+			require.Equal(t, "0", row.Used)
 		}
 	}
 
@@ -136,7 +136,7 @@ VALUES
 	require.NoError(t, err)
 	for _, row := range afterSharedReset {
 		if row.Purpose == service.PurposeOpenAI && row.GroupID == 0 {
-			require.Equal(t, "0.00000000", row.Used)
+			require.Equal(t, "0", row.Used)
 		}
 		if row.Purpose == service.PurposeOpenAI && row.GroupID == 19 {
 			require.Equal(t, "7.00000000", row.Used)
