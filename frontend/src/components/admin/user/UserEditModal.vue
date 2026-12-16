@@ -3,9 +3,9 @@
     :show="show"
     :title="t('admin.users.editUser')"
     width="normal"
-    @close="$emit('close')"
+    @close="!submitting && $emit('close')"
   >
-    <form v-if="user" id="edit-user-form" @submit.prevent="handleUpdateUser" class="space-y-5">
+    <form v-if="user" id="edit-user-form" @submit.prevent="handleUpdateUser" class="space-y-5" :inert="submitting">
       <div>
         <label class="input-label">{{ t('admin.users.email') }}</label>
         <input v-model="form.email" type="email" class="input" />
@@ -41,37 +41,30 @@
         <label class="input-label">{{ t('admin.users.notes') }}</label>
         <textarea v-model="form.notes" rows="3" class="input"></textarea>
       </div>
-      <div>
-        <label class="input-label">{{ t('admin.users.columns.concurrency') }}</label>
-        <input
-          v-model.number="form.concurrency"
-          type="number"
-          min="0"
-          step="1"
-          class="input"
-          :placeholder="t('admin.users.form.concurrencyPlaceholder')"
-          data-test="concurrency-input"
-        />
-        <p class="input-hint">{{ t('admin.users.form.concurrencyHint') }}</p>
+      <div class="divide-y divide-gray-100 dark:divide-dark-700" data-testid="user-request-limits">
+        <div class="limit-row pb-3">
+          <div>
+            <label for="user-concurrency" class="input-label">{{ t('admin.users.form.totalConcurrency') }}</label>
+            <p id="user-concurrency-hint" class="input-hint">{{ t('admin.users.form.concurrencyHint') }}</p>
+          </div>
+          <input id="user-concurrency" v-model.number="form.concurrency" type="number" min="0" step="1"
+            required class="input" aria-describedby="user-concurrency-hint" data-test="concurrency-input" />
+        </div>
+        <ExperimentConcurrencyControl v-if="show" ref="experiment" :key="user.id" :user-id="user.id" class="limit-row py-3" />
+        <div class="limit-row pt-3">
+          <div>
+            <label for="user-rpm" class="input-label">{{ t('admin.users.form.rpmLimit') }}</label>
+            <p id="user-rpm-hint" class="input-hint">{{ t('admin.users.form.rpmLimitHint') }}</p>
+          </div>
+          <input id="user-rpm" v-model.number="form.rpm_limit" type="number" min="0" step="1"
+            required class="input" aria-describedby="user-rpm-hint" />
+        </div>
       </div>
-      <ExperimentConcurrencyControl v-if="show" :key="user.id" :user-id="user.id" :total-concurrency="user.concurrency" />
-      <div>
-        <label class="input-label">{{ t('admin.users.form.rpmLimit') }}</label>
-        <input
-          v-model.number="form.rpm_limit"
-          type="number"
-          min="0"
-          step="1"
-          class="input"
-          :placeholder="t('admin.users.form.rpmLimitPlaceholder')"
-        />
-        <p class="input-hint">{{ t('admin.users.form.rpmLimitHint') }}</p>
-      </div>
-      <UserAttributeForm v-model="form.customAttributes" :user-id="user?.id" />
+      <UserAttributeForm v-model="form.customAttributes" :user-id="user.id" @edited="attributesEdited = true" />
     </form>
     <template #footer>
       <div class="flex justify-end gap-3">
-        <button @click="$emit('close')" type="button" class="btn btn-secondary">{{ t('common.cancel') }}</button>
+        <button @click="$emit('close')" type="button" :disabled="submitting" class="btn btn-secondary">{{ t('common.cancel') }}</button>
         <button type="submit" form="edit-user-form" :disabled="submitting" class="btn btn-primary">
           {{ submitting ? t('admin.users.updating') : t('common.update') }}
         </button>
@@ -89,6 +82,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { adminAPI } from '@/api/admin'
+import { setExperimentConcurrency } from '@/api/admin/users'
 import type { AdminUser, UserAttributeValuesMap } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -103,6 +97,8 @@ const emit = defineEmits(['close', 'success'])
 const { t } = useI18n(); const appStore = useAppStore(); const { copyToClipboard } = useClipboard()
 
 const submitting = ref(false); const passwordCopied = ref(false)
+const experiment = ref<InstanceType<typeof ExperimentConcurrencyControl>>()
+const attributesEdited = ref(false)
 const roleOptions = computed(() => [
   { value: 'user', label: t('admin.users.roles.user') },
   { value: 'admin', label: t('admin.users.roles.admin') }
@@ -118,9 +114,16 @@ const form = reactive({
   customAttributes: {} as UserAttributeValuesMap
 })
 
-watch(() => props.user, (u) => {
-  if (u) {
+const userFields = () => {
+  const { email, username, notes, role, concurrency, rpm_limit } = form
+  return { email, username, notes, role, concurrency, rpm_limit }
+}
+let saved = userFields()
+watch([() => props.user, () => props.show], ([u, show]) => {
+  if (u && show) {
     Object.assign(form, { email: u.email, password: '', username: u.username || '', notes: u.notes || '', role: u.role || 'user', concurrency: u.concurrency, rpm_limit: u.rpm_limit ?? 0, customAttributes: {} })
+    saved = userFields()
+    attributesEdited.value = false
     passwordCopied.value = false
   }
 }, { immediate: true })
@@ -138,7 +141,7 @@ const copyPassword = async () => {
 const stepUp = useStepUp()
 
 const handleUpdateUser = async () => {
-  if (!props.user) return
+  if (!props.user || submitting.value) return
   if (!form.email.trim()) {
     appStore.showError(t('admin.users.emailRequired'))
     return
@@ -148,14 +151,40 @@ const handleUpdateUser = async () => {
     appStore.showError(t('admin.users.concurrencyNonNegative'))
     return
   }
+  const limit = experiment.value?.change
+  if (limit && (!Number.isInteger(limit.max_active) || limit.max_active < 1 || limit.max_active > 1000)) {
+    appStore.showError(t('admin.users.form.experimentConcurrencyInvalid'))
+    return
+  }
   const userId = props.user.id
+  const fields = userFields()
+  const password = form.password.trim()
+  const profileChanged = password || (Object.keys(fields) as (keyof typeof fields)[]).some(key => fields[key] !== saved[key])
+  let profileSaved = false
   submitting.value = true
   try {
-    const data: any = { email: form.email, username: form.username, notes: form.notes, role: form.role, concurrency: form.concurrency, rpm_limit: form.rpm_limit }
-    if (form.password.trim()) data.password = form.password.trim()
-    // 提升为管理员属敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 验证并重试
-    await stepUp.run(() => adminAPI.users.update(userId, data))
-    if (Object.keys(form.customAttributes).length > 0) await adminAPI.userAttributes.updateUserAttributeValues(userId, form.customAttributes)
+    if (profileChanged) {
+      const data = password ? { ...fields, password } : fields
+      await stepUp.run(() => adminAPI.users.update(userId, data))
+      saved = fields
+      form.password = ''
+      profileSaved = true
+    }
+    if (attributesEdited.value) {
+      await adminAPI.userAttributes.updateUserAttributeValues(userId, form.customAttributes)
+      attributesEdited.value = false
+      profileSaved = true
+    }
+    if (limit) {
+      try {
+        await setExperimentConcurrency(userId, limit)
+      } catch {
+        appStore.showError(profileSaved
+          ? t('admin.users.form.experimentConcurrencyPartial')
+          : t('admin.users.form.experimentConcurrencySaveFailed'))
+        return
+      }
+    }
     appStore.showSuccess(t('admin.users.userUpdated'))
     emit('success'); emit('close')
   } catch (e: any) {
@@ -173,3 +202,15 @@ const handleUpdateUser = async () => {
   } finally { submitting.value = false }
 }
 </script>
+
+<style scoped>
+.limit-row {
+  @apply grid items-center gap-3;
+  grid-template-columns: minmax(0, 1fr) 6rem;
+}
+@media (min-width: 640px) {
+  .limit-row {
+    grid-template-columns: minmax(0, 1fr) 8rem;
+  }
+}
+</style>

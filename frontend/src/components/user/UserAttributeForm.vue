@@ -104,6 +104,7 @@ interface Props {
 
 interface Emits {
   (e: 'update:modelValue', value: UserAttributeValuesMap): void
+  (e: 'edited'): void
 }
 
 const props = defineProps<Props>()
@@ -145,6 +146,7 @@ const loadUserValues = async () => {
 
 const emitChange = () => {
   emit('update:modelValue', { ...localValues.value })
+  emit('edited')
 }
 
 const isOptionSelected = (attrId: number, optionValue: string): boolean => {

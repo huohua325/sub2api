@@ -123,27 +123,33 @@ async page => {
     await page.getByTestId('experiment-async-enabled').waitFor({ state: 'visible' })
   }
   await openEdit()
-  const control = page.getByTestId('experiment-concurrency-control')
+  const control = page.getByTestId('user-request-limits')
+  const toggle = page.getByTestId('experiment-async-enabled')
+  const update = page.locator('button[form="edit-user-form"]')
   check('viewing-user-does-not-grant-access', concurrencyWrites.length === 0)
-  await page.getByTestId('experiment-async-enabled').check()
-  await page.getByTestId('experiment-concurrency-input').fill('37')
-  await control.getByRole('button', { name: '保存', exact: true }).click()
-  await page.getByText('实验并发已保存', { exact: true }).waitFor()
-  check('administrator-selects-non-ten-limit', concurrency.enabled && concurrency.max_active === 37)
+  await toggle.click()
   await page.getByRole('button', { name: '取消', exact: true }).last().click()
+  await control.waitFor({ state: 'hidden' })
+  await openEdit()
+  check('cancel-discards-limit', concurrencyWrites.length === 0 && await toggle.getAttribute('aria-checked') === 'false')
+  await toggle.click()
+  await page.getByTestId('experiment-concurrency-input').fill('37')
+  await update.click()
+  await control.waitFor({ state: 'hidden' })
+  check('administrator-selects-non-ten-limit', concurrency.enabled && concurrency.max_active === 37)
   await openEdit()
   await page.waitForFunction(() => document.querySelector('[data-testid="experiment-concurrency-input"]')?.value === '37')
-  check('saved-user-allocation-reloads', await page.getByTestId('experiment-async-enabled').isChecked())
+  check('saved-user-allocation-reloads', await toggle.getAttribute('aria-checked') === 'true')
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 })
     await control.scrollIntoViewIfNeeded()
     await control.screenshot({ path: options.output + `/admin-concurrency-${width}.png` })
     check(`admin-concurrency-no-overflow-${width}`, !await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1))
   }
-  await page.getByTestId('experiment-async-enabled').uncheck()
+  await toggle.click()
   await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/users/99/experiment-concurrency') && response.request().method() === 'PUT'),
-    control.getByRole('button', { name: '保存', exact: true }).click(),
+    update.click(),
   ])
   check('administrator-can-revoke-trial', concurrencyWrites.length === 2 && !concurrency.enabled)
   check('only-mocked-quota-reads', reads >= 4)
