@@ -287,6 +287,13 @@ def build_ci_upgrade_policy(expected_record, allowed_migrations=None):
                 if missing:
                     raise DeliveryError(f'Allowed additive migrations not found in candidate manifest: {missing}')
 
+        def assert_preserved(self, before, after):
+            from streaming_snapshot import SNAPSHOT_MODE, assert_streaming_preserved
+            if before.get('snapshot_mode') == SNAPSHOT_MODE or after.get('snapshot_mode') == SNAPSHOT_MODE:
+                assert_streaming_preserved(before, after, self.contract['database_migrations'])
+                return
+            super().assert_preserved(before, after)
+
         def can_rollback(self, runtime):
             # Zero-migration and reviewed additive CI releases preserve binary rollback compatibility
             # (never restoring an older database).
@@ -322,12 +329,12 @@ def apply_approved_release(release_id, deploy_root, spool_dir, approve=False, al
     write_json(manifest_path, manifest)
 
     from release_server import deploy
-    from upstream_v0225_upgrade import UpstreamV0225Runtime
+    from streaming_snapshot import StreamingCIUpgradeRuntime
     policy = build_ci_upgrade_policy(record, allowed_migrations=allowed_migrations)
     result = deploy(
         Path(deploy_root),
         release_dir,
-        UpstreamV0225Runtime(Path(deploy_root), release_dir),
+        StreamingCIUpgradeRuntime(Path(deploy_root), release_dir),
         apply=True,
         upgrade=policy,
     )
