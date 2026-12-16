@@ -70,7 +70,8 @@ def _base_before_lines(charge_state='pending', charge_amount=None, usage_cost='0
         _line('J', 'account_standby', '[]'),
         _line('J', 'channel_ultrafast', '[]'),
         _line('J', 'experiment.policy', json.dumps({'key': 'purpose_allowance_policy', 'value': '{}'})),
-        _line('D', 'coding_quota_reservations', '100'),
+        _line('RM', '2026-12-16T00:05:00.000000+00:00'),
+        _line('R', '550e8400-e29b-41d4-a716-446655440000'),
         _line('D', 'coding_quota_reservation_events', '200'),
         _line('D', 'coding_quota_billing_tasks', '300'),
         _line('Q', '1', 'settled', req_settled),
@@ -147,8 +148,8 @@ class StreamingSnapshotUnitTests(unittest.TestCase):
             _line('J', 'account_standby', '[]'),
             _line('J', 'channel_ultrafast', '[]'),
             _line('J', 'experiment.policy', json.dumps({'key': 'purpose_allowance_policy', 'value': '{}'})),
-            _line('D', 'coding_quota_reservations', '100'),
-            _line('C', 'durable.coding_quota_reservations', '101'),
+            _line('R', '550e8400-e29b-41d4-a716-446655440000'),
+            _line('C', 'durable.coding_quota_reservations', '2'),
             _line('D', 'coding_quota_reservation_events', '200'),
             _line('C', 'durable.coding_quota_reservation_events', '205'),
             _line('D', 'coding_quota_billing_tasks', '300'),
@@ -256,7 +257,7 @@ class StreamingSnapshotPostgresTests(unittest.TestCase):
         CREATE TABLE coding_quota_capacity_events(id text);
         CREATE TABLE personal_quota_resets(id text);
         CREATE TABLE personal_quota_reset_requests(request_row_id bigint, reset_id text);
-        CREATE TABLE coding_quota_reservations(id bigint PRIMARY KEY);
+        CREATE TABLE coding_quota_reservations(id text PRIMARY KEY, started_at timestamptz);
         CREATE TABLE coding_quota_reservation_events(id bigint PRIMARY KEY);
         CREATE TABLE coding_quota_billing_tasks(id bigint PRIMARY KEY);
         CREATE TABLE coding_quota_async_jobs(job_id text, user_id bigint, api_key_id bigint, reservation_id bigint);
@@ -300,7 +301,7 @@ class StreamingSnapshotPostgresTests(unittest.TestCase):
         INSERT INTO schema_migrations VALUES ('273_experiment_async_admission.sql', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
         INSERT INTO groups VALUES (9, 'Codex', 'openai', 'coding', false, 'active', 'standard', false, '[]'::jsonb, true, NULL);
         INSERT INTO settings VALUES ('purpose_allowance_policy', '{}');
-        INSERT INTO coding_quota_reservations SELECT generate_series(1, 5000);
+        INSERT INTO coding_quota_reservations SELECT '550e8400-e29b-41d4-a716-' || lpad(i::text, 12, '0'), '2026-12-12T00:00:00Z'::timestamptz + (i || ' microseconds')::interval FROM generate_series(1, 5000) i;
         INSERT INTO coding_quota_reservation_events SELECT generate_series(1, 10000);
         INSERT INTO coding_quota_billing_tasks SELECT generate_series(1, 5000);
         INSERT INTO personal_quota_reset_requests SELECT i, 'pr-1' FROM generate_series(1, 2000) i;
@@ -342,7 +343,7 @@ class StreamingSnapshotPostgresTests(unittest.TestCase):
         self.sql(mig_raw)
         self.sql(f"INSERT INTO schema_migrations VALUES ('274_coding_quota_account_weights.sql', '{mig_db_sum}');")
         self.sql("""
-        INSERT INTO coding_quota_reservations VALUES (5001);
+        INSERT INTO coding_quota_reservations VALUES ('00000000-0000-0000-0000-000000000001', '2026-12-16T12:00:01Z');
         UPDATE coding_quota_requests SET state='settled', points=0.5, completed_at='2026-12-16T12:00:02Z' WHERE id=5001;
         INSERT INTO experiment_quota_settlement_events VALUES
             (2001, 2001, 'req-pending', 31, 3, 15, 'up-p', '2026-12-16T00:00:00Z', 'pending', NULL, '[]', 2.5, 'globalai', repeat('e', 64), '2026-12-16T12:00:05Z');

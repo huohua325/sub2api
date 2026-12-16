@@ -29,7 +29,6 @@ from upstream_v0225_upgrade import UpstreamV0225Runtime
 
 SNAPSHOT_MODE = 'streaming-digest-v1'
 DURABLE_ID_TABLES = (
-    'coding_quota_reservations',
     'coding_quota_reservation_events',
     'coding_quota_billing_tasks',
 )
@@ -79,6 +78,10 @@ def extract_watermark(before):
             table: _int_or_none(before['durable_digests'][table]['max_id'])
             for table in DURABLE_ID_TABLES
         },
+        'reservations_max_started_at': (
+            _instant(before['reservations_digest']['max_started_at']).isoformat()
+            if before['reservations_digest']['max_started_at'] is not None else None
+        ),
         'requests_max_id': _int_or_none(before['requests_digest']['max_id']),
         'requests_mutable_ids': _int_list(before['requests_digest']['mutable_ids']),
         'settlement_events_max_id': _int_or_none(exp['settlement_events_digest']['max_id']),
@@ -176,7 +179,8 @@ def build_streaming_sql(stamp, tables, watermark=None):
             "FROM settings WHERE key IN ('purpose_allowance_policy','experiment_async_admission_policy') ORDER BY key;"
         )
 
-    # 5. Durable ID tables (streamed bigint IDs -> SHA-256 in O(1) RAM) + async jobs verbatim.
+    # 5. Durable ID tables (streamed bigint IDs -> SHA-256 in O(1) RAM),
+    # coding_quota_reservations (text UUID IDs watermarked by immutable started_at), and async jobs.
     for table in DURABLE_ID_TABLES:
         if wm is None:
             sql.append(f"SELECT 'D\t{table}\t' || id::text FROM {table} ORDER BY id;")
@@ -185,6 +189,21 @@ def build_streaming_sql(stamp, tables, watermark=None):
             if max_id is not None:
                 sql.append(f"SELECT 'D\t{table}\t' || id::text FROM {table} WHERE id <= {max_id} ORDER BY id;")
             sql.append(f"SELECT 'C\tdurable.{table}\t' || count(*)::text FROM {table};")
+    if wm is None:
+        sql.append(
+            "SELECT 'RM\t' || COALESCE(to_char(MAX(started_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"'), '') "
+            "FROM coding_quota_reservations;"
+        )
+        sql.append("SELECT 'R\t' || id FROM coding_quota_reservations ORDER BY id;")
+    else:
+        res_max_ts = wm['reservations_max_started_at']
+        if res_max_ts is not None:
+            ts = _instant(res_max_ts).isoformat()
+            sql.append(
+                f"SELECT 'R\t' || id FROM coding_quota_reservations "
+                f"WHERE (started_at IS NULL OR started_at <= '{ts}'::timestamptz) ORDER BY id;"
+            )
+        sql.append("SELECT 'C\tdurable.coding_quota_reservations\t' || count(*)::text FROM coding_quota_reservations;")
     sql.append(
         "SELECT 'J\tdurable_async_jobs\t' || to_jsonb(concat_ws(':',job_id,user_id,api_key_id,reservation_id))::text "
         "FROM coding_quota_async_jobs ORDER BY job_id,user_id,api_key_id;"
@@ -313,6 +332,7 @@ def consume_streaming_snapshot(lines, stamp, watermark=None):
         'fallback': {table: [] for table in (*FALLBACK_TABLES, 'api_fallback_requests')},
         'durable_async_jobs': [],
         'durable_digests': {},
+        'reservations_digest': {},
         'requests_digest': {},
         'experiment': {
             'policy': [],
@@ -334,6 +354,9 @@ def consume_streaming_snapshot(lines, stamp, watermark=None):
     durable_hashers = {table: hashlib.sha256() for table in DURABLE_ID_TABLES}
     durable_counts = {table: 0 for table in DURABLE_ID_TABLES}
     durable_max = {table: None for table in DURABLE_ID_TABLES}
+    res_hash = hashlib.sha256()
+    res_count = 0
+    res_max_started_at = wm['reservations_max_started_at'] if wm is not None else None
     totals = {}
 
     req_all_hash = hashlib.sha256()
@@ -420,6 +443,13 @@ def consume_streaming_snapshot(lines, stamp, watermark=None):
             _feed(durable_hashers[table], id_text)
             durable_counts[table] += 1
             durable_max[table] = row_id
+
+        elif tag == 'RM':
+            res_max_started_at = _instant(rest).isoformat() if rest else None
+
+        elif tag == 'R':
+            _feed(res_hash, rest)
+            res_count += 1
 
         elif tag == 'C':
             key, count_text = rest.split('\t', 1)
@@ -524,6 +554,12 @@ def consume_streaming_snapshot(lines, stamp, watermark=None):
             'sha256': durable_hashers[table].hexdigest(),
             'total_count': totals.get('durable.' + table, durable_counts[table]),
         }
+    result['reservations_digest'] = {
+        'count': res_count,
+        'max_started_at': res_max_started_at,
+        'sha256': res_hash.hexdigest(),
+        'total_count': totals.get('durable.coding_quota_reservations', res_count),
+    }
     result['requests_digest'] = {
         'all_ids_count': req_all_count,
         'all_ids_sha256': req_all_hash.hexdigest(),
@@ -582,7 +618,7 @@ def assert_streaming_preserved(before, after, allowed_migrations):
     if [row for row in after['migrations'] if row['filename'] in prior_names] != before['migrations']:
         raise DeliveryError('migrations changed at the fixed reference time')
 
-    # 3. Durable ID tables (prefix SHA-256 + monotonic total_count) and async jobs.
+    # 3. Durable ID tables (prefix SHA-256 + monotonic total_count), reservations, and async jobs.
     for table in DURABLE_ID_TABLES:
         b_dig = before['durable_digests'][table]
         a_dig = after['durable_digests'][table]
@@ -590,6 +626,12 @@ def assert_streaming_preserved(before, after, allowed_migrations):
                 or a_dig['sha256'] != b_dig['sha256']
                 or a_dig['total_count'] < b_dig['count']):
             raise DeliveryError('Persistent tasks disappeared: ' + table)
+    b_res = before['reservations_digest']
+    a_res = after['reservations_digest']
+    if (a_res['count'] != b_res['count']
+            or a_res['sha256'] != b_res['sha256']
+            or a_res['total_count'] < b_res['count']):
+        raise DeliveryError('Persistent tasks disappeared: coding_quota_reservations')
     if not set(before['durable_async_jobs']).issubset(after['durable_async_jobs']):
         raise DeliveryError('Persistent tasks disappeared: coding_quota_async_jobs')
 
