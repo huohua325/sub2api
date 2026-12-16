@@ -262,7 +262,8 @@ class StreamingSnapshotPostgresTests(unittest.TestCase):
         CREATE TABLE coding_quota_async_jobs(job_id text, user_id bigint, api_key_id bigint, reservation_id bigint);
         CREATE TABLE schema_migrations(filename text PRIMARY KEY, checksum text, applied_at timestamptz DEFAULT NOW());
         CREATE TABLE coding_quota_requests(id bigint PRIMARY KEY, user_id bigint, purpose text, api_key_id bigint, account_id bigint, started_at timestamptz, completed_at timestamptz, weight numeric, points numeric, estimated_points numeric, state text, metering_source text DEFAULT 'official');
-        CREATE TABLE groups(id bigint PRIMARY KEY, name text, platform text, usage_kind text, is_exclusive bool, status text, deleted_at timestamptz);
+        CREATE TABLE groups(id bigint PRIMARY KEY, name text, platform text, usage_kind text, is_exclusive bool, status text, subscription_type text, force_openai_fast bool, model_allowlist jsonb, require_oauth_only bool, deleted_at timestamptz);
+        CREATE TABLE composite_model_routes(id bigint PRIMARY KEY, group_id bigint);
         CREATE TABLE api_keys(id bigint PRIMARY KEY, user_id bigint, group_id bigint, status text, deleted_at timestamptz);
         CREATE TABLE user_allowed_groups(user_id bigint, group_id bigint);
         CREATE TABLE settings(key text PRIMARY KEY, value text);
@@ -297,7 +298,7 @@ class StreamingSnapshotPostgresTests(unittest.TestCase):
         INSERT INTO user_purpose_allowances VALUES (3, 'experiment', '2026-12-01T00:00:00+08:00', 500, 100, 'month');
         INSERT INTO coding_quota_reset_events VALUES ('evt-1', 'confirmed', '2026-12-10T00:00:00Z');
         INSERT INTO schema_migrations VALUES ('273_experiment_async_admission.sql', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
-        INSERT INTO groups VALUES (9, 'Codex', 'openai', 'coding', false, 'active', NULL);
+        INSERT INTO groups VALUES (9, 'Codex', 'openai', 'coding', false, 'active', 'standard', false, '[]'::jsonb, true, NULL);
         INSERT INTO settings VALUES ('purpose_allowance_policy', '{}');
         INSERT INTO coding_quota_reservations SELECT generate_series(1, 5000);
         INSERT INTO coding_quota_reservation_events SELECT generate_series(1, 10000);

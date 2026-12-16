@@ -65,7 +65,8 @@ def stream_rows(command, script):
                 if process.wait() != 0:
                     errors.seek(0)
                     stderr_lines = [entry.strip() for entry in errors.read().decode('utf-8', errors='replace').splitlines() if entry.strip()]
-                    detail = f' ({stderr_lines[-1][:200]})' if stderr_lines else ''
+                    err_line = next((entry for entry in stderr_lines if 'ERROR:' in entry or 'FATAL:' in entry), stderr_lines[-1] if stderr_lines else '')
+                    detail = f' ({err_line[:200]})' if err_line else ''
                     raise DeliveryError('Read-only quota snapshot command failed; partial rows rejected' + detail)
             finally:
                 timer.cancel()

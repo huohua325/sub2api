@@ -148,18 +148,18 @@ def build_streaming_sql(stamp, tables, watermark=None):
     sql.append("SELECT 'J\tmigrations\t' || to_jsonb(s)::text FROM (SELECT * FROM schema_migrations ORDER BY filename) s;")
 
     # 4. Access, account_standby, channel_ultrafast, fallback, experiment.policy (all small, same MVCC snapshot).
-    if {'groups', 'api_keys', 'user_allowed_groups', 'settings'}.issubset(names):
+    if {'groups', 'api_keys', 'user_allowed_groups', 'composite_model_routes'}.issubset(names):
         access = ACCESS_QUERY[ACCESS_QUERY.index('SELECT json_build_object('):].rsplit('COMMIT;', 1)[0].strip().removesuffix(';')
         sql.append("SELECT 'J\taccess\t' || (t.value::jsonb)::text FROM (" + access + ') AS t(value);')
     if 'accounts' in names:
         sql.append(
-            "SELECT 'J\taccount_standby\t' || COALESCE(json_agg(json_build_array(id, extra->'coding_standby_group_ids') ORDER BY id), '[]')::jsonb::text "
+            "SELECT 'J\taccount_standby\t' || COALESCE(json_agg(json_build_array(id, extra->'coding_standby_group_ids') ORDER BY id), '[]'::json)::jsonb::text "
             "FROM accounts WHERE deleted_at IS NULL AND extra ? 'coding_standby_group_ids' "
             "AND extra->'coding_standby_group_ids' <> '[]'::jsonb;"
         )
     if 'channel_model_pricing' in names:
         sql.append(
-            "SELECT 'J\tchannel_ultrafast\t' || COALESCE(json_agg(json_build_array(id, to_jsonb(p)->'ultrafast_multiplier') ORDER BY id), '[]')::jsonb::text "
+            "SELECT 'J\tchannel_ultrafast\t' || COALESCE(json_agg(json_build_array(id, to_jsonb(p)->'ultrafast_multiplier') ORDER BY id), '[]'::json)::jsonb::text "
             "FROM channel_model_pricing p WHERE to_jsonb(p)->>'ultrafast_multiplier' IS NOT NULL;"
         )
     for table in FALLBACK_TABLES:
