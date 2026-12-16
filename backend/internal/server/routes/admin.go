@@ -735,6 +735,8 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	monitorParents.POST("/:id/resync-subscription", h.Admin.UsageMonitor.ResyncParentSubscription)
 	monitorParents.POST("/:id/quota-audit/preview", h.Admin.UsageMonitor.PreviewParentQuotaAudit)
 	monitorParents.POST("/:id/quota-audit/apply", h.Admin.UsageMonitor.ApplyParentQuotaAudit)
+	monitorParents.GET("/:id/point-weights", h.Admin.UsageMonitor.ListParentPointWeights)
+	monitorParents.POST("/:id/point-weight", h.Admin.UsageMonitor.SetParentPointWeight)
 	usage := admin.Group("/usage")
 	{
 		usage.GET("/weekly-export/weeks", h.Admin.WeeklyExport.Weeks)

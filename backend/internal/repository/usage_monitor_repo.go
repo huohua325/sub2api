@@ -50,7 +50,7 @@ func (r *UsageMonitorRepository) ListOfficialParents(ctx context.Context) ([]ser
 		       a.extra#>>'{grok_billing_snapshot,fetched_at}',
 		       a.schedulable,
 		       a.extra->>'codex_local_reset_at',
-		       NULLIF(a.credentials->>'subscription_tier', ''),
+		       COALESCE(NULLIF(a.credentials->>'subscription_tier', ''), NULLIF(a.credentials->>'plan_type', '')),
 		       NULLIF(a.extra->>'subscription_tier', ''),
 		       (a.extra->'subscription_guard')::text
 		FROM accounts a

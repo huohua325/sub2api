@@ -29,6 +29,14 @@ type stubParentSubscriptionService struct {
 	applyIn  service.CodingQuotaAuditApplyInput
 	applyOut *service.CodingQuotaAuditApplyResult
 	applyErr error
+
+	weightListID  int64
+	weightListOut *service.ParentPointWeightHistory
+	weightListErr error
+
+	weightSetIn  service.SetParentPointWeightInput
+	weightSetOut *service.SetParentPointWeightResult
+	weightSetErr error
 }
 
 func (s *stubParentSubscriptionService) ResyncParentSubscription(_ context.Context, in service.ResyncParentSubscriptionInput) (*service.ResyncParentSubscriptionResult, error) {
@@ -44,6 +52,16 @@ func (s *stubParentSubscriptionService) PreviewParentQuotaAudit(_ context.Contex
 func (s *stubParentSubscriptionService) ApplyParentQuotaAudit(_ context.Context, in service.CodingQuotaAuditApplyInput) (*service.CodingQuotaAuditApplyResult, error) {
 	s.applyIn = in
 	return s.applyOut, s.applyErr
+}
+
+func (s *stubParentSubscriptionService) ListParentPointWeights(_ context.Context, accountID int64) (*service.ParentPointWeightHistory, error) {
+	s.weightListID = accountID
+	return s.weightListOut, s.weightListErr
+}
+
+func (s *stubParentSubscriptionService) SetParentPointWeight(_ context.Context, in service.SetParentPointWeightInput) (*service.SetParentPointWeightResult, error) {
+	s.weightSetIn = in
+	return s.weightSetOut, s.weightSetErr
 }
 
 func TestParentSubscriptionResyncHandlerDefaultsAndValidation(t *testing.T) {
@@ -154,5 +172,64 @@ func TestParentQuotaAuditPreviewAndApplyHandlers(t *testing.T) {
 	require.Equal(t, int64(3), stub.applyIn.ActorUserID)
 	require.Equal(t, digest, stub.applyIn.Digest)
 	require.True(t, stub.applyIn.Confirm)
+}
+
+func TestParentPointWeightHandlers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := &stubParentSubscriptionService{
+		UsageMonitorService: service.NewUsageMonitorService(handlerAdjustStore{t: t}),
+		weightListOut: &service.ParentPointWeightHistory{
+			AccountID:     18,
+			AccountName:   "GPT plus 1 #1",
+			Platform:      service.PlatformOpenAI,
+			Purpose:       service.PurposeOpenAI,
+			CurrentWeight: "0.2",
+			Configured:    true,
+			Items:         []service.CodingAccountPointWeight{},
+		},
+		weightSetOut: &service.SetParentPointWeightResult{
+			AccountID:      18,
+			AccountName:    "GPT plus 1 #1",
+			Platform:       service.PlatformOpenAI,
+			Purpose:        service.PurposeOpenAI,
+			PreviousWeight: "1",
+			CurrentWeight:  "0.2",
+		},
+	}
+	handler := NewUsageMonitorHandler(stub)
+
+	// GET list succeeds with Cache-Control: no-store.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/usage-monitor/parents/18/point-weights", nil)
+	handler.ListParentPointWeights(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	require.Equal(t, int64(18), stub.weightListID)
+
+	// POST without actor returns 401.
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/usage-monitor/parents/18/point-weight", strings.NewReader(`{"point_weight":"0.2","note":"plus","confirm":true}`))
+	handler.SetParentPointWeight(c)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// POST with actor and valid payload succeeds.
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Params = gin.Params{{Key: "id", Value: "18"}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/usage-monitor/parents/18/point-weight", strings.NewReader(`{"point_weight":"0.2","note":"Plus $20 1/5 Pro 100","confirm":true}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 2})
+	handler.SetParentPointWeight(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	require.Equal(t, int64(2), stub.weightSetIn.ActorUserID)
+	require.Equal(t, int64(18), stub.weightSetIn.AccountID)
+	require.Equal(t, "0.2", stub.weightSetIn.PointWeight)
+	require.Equal(t, "Plus $20 1/5 Pro 100", stub.weightSetIn.Note)
+	require.True(t, stub.weightSetIn.Confirm)
 }
 

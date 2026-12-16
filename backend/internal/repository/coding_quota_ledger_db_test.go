@@ -87,6 +87,9 @@ func quotaTestDB(t *testing.T, seed string) (*sql.DB, *UsageMonitorRepository, t
 	asyncAdmission, err := migrations.FS.ReadFile("273_experiment_async_admission.sql")
 	require.NoError(t, err)
 	require.NoError(t, applyMigrationsFS(context.Background(), db, fstest.MapFS{"273_experiment_async_admission.sql": &fstest.MapFile{Data: asyncAdmission}}))
+	accountWeights, err := migrations.FS.ReadFile("274_coding_quota_account_weights.sql")
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(context.Background(), db, fstest.MapFS{"274_coding_quota_account_weights.sql": &fstest.MapFile{Data: accountWeights}}))
 	var base time.Time
 	require.NoError(t, db.QueryRow(`SELECT window_start FROM user_purpose_allowances WHERE user_id=1 AND purpose='openai'`).Scan(&base))
 	return db, NewUsageMonitorRepository(db), base

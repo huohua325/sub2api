@@ -18,6 +18,11 @@ type parentSubscriptionManager interface {
 	ApplyParentQuotaAudit(ctx context.Context, in service.CodingQuotaAuditApplyInput) (*service.CodingQuotaAuditApplyResult, error)
 }
 
+type parentPointWeightManager interface {
+	ListParentPointWeights(ctx context.Context, accountID int64) (*service.ParentPointWeightHistory, error)
+	SetParentPointWeight(ctx context.Context, in service.SetParentPointWeightInput) (*service.SetParentPointWeightResult, error)
+}
+
 func parseParentAccountID(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -183,3 +188,74 @@ func (h *UsageMonitorHandler) ApplyParentQuotaAudit(c *gin.Context) {
 	response.Success(c, out)
 }
 
+// ListParentPointWeights returns the active weight and append-only history for a parent account.
+// GET /api/v1/admin/usage-monitor/parents/:id/point-weights
+func (h *UsageMonitorHandler) ListParentPointWeights(c *gin.Context) {
+	if h == nil || h.svc == nil {
+		response.ErrorFrom(c, infraerrors.ServiceUnavailable("USAGE_MONITOR_UNAVAILABLE", "用量监控尚未就绪"))
+		return
+	}
+	manager, ok := h.svc.(parentPointWeightManager)
+	if !ok {
+		response.ErrorFrom(c, infraerrors.ServiceUnavailable("POINT_WEIGHT_UNAVAILABLE", "母账号容量权重模块尚未就绪"))
+		return
+	}
+	accountID, ok := parseParentAccountID(c)
+	if !ok {
+		return
+	}
+	out, err := manager.ListParentPointWeights(c.Request.Context(), accountID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, out)
+}
+
+// SetParentPointWeight records an admin-confirmed baseline point weight for a parent account.
+// POST /api/v1/admin/usage-monitor/parents/:id/point-weight
+func (h *UsageMonitorHandler) SetParentPointWeight(c *gin.Context) {
+	if h == nil || h.svc == nil {
+		response.ErrorFrom(c, infraerrors.ServiceUnavailable("USAGE_MONITOR_UNAVAILABLE", "用量监控尚未就绪"))
+		return
+	}
+	manager, ok := h.svc.(parentPointWeightManager)
+	if !ok {
+		response.ErrorFrom(c, infraerrors.ServiceUnavailable("POINT_WEIGHT_UNAVAILABLE", "母账号容量权重模块尚未就绪"))
+		return
+	}
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.ErrorFrom(c, infraerrors.Unauthorized("ACTOR_REQUIRED", "authentication required"))
+		return
+	}
+	accountID, ok := parseParentAccountID(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		PointWeight string     `json:"point_weight"`
+		EffectiveAt *time.Time `json:"effective_at"`
+		Note        string     `json:"note"`
+		Confirm     bool       `json:"confirm"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.ErrorFrom(c, infraerrors.BadRequest("INVALID_POINT_WEIGHT_REQUEST", "invalid request payload"))
+		return
+	}
+	out, err := manager.SetParentPointWeight(c.Request.Context(), service.SetParentPointWeightInput{
+		ActorUserID: subject.UserID,
+		AccountID:   accountID,
+		PointWeight: body.PointWeight,
+		EffectiveAt: body.EffectiveAt,
+		Note:        body.Note,
+		Confirm:     body.Confirm,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, out)
+}

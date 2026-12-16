@@ -31,6 +31,7 @@ func readCodingQuotas(ctx context.Context, db codingQuotaQueryer, users []int64,
 
 func readCodingQuotasAt(ctx context.Context, db codingQuotaQueryer, users []int64, periodAt, capacityAt time.Time) ([]service.CodingQuotaReading, error) {
 	factor := codingRequestCapacityFactorSQL("q")
+	weight := codingRequestPointWeightSQL("q", "$3::timestamptz")
 	rows, err := db.QueryContext(ctx, `
 WITH RECURSIVE `+codingCapacityCTE("$3::timestamptz")+`, anchors AS (
  SELECT u.id,p.purpose,GREATEST(COALESCE(a.window_start,u.created_at),
@@ -54,8 +55,8 @@ FROM windows w LEFT JOIN LATERAL(
  jsonb_agg(jsonb_build_object('account_id',a.account_id,'used',a.used::text,'pending',a.pending::text,
  'pending_count',a.pending_count,'unmetered_count',a.unmetered_count) ORDER BY a.account_id) FILTER(WHERE a.account_id IS NOT NULL) accounts
  FROM (
- SELECT q.account_id,ROUND(SUM((q.points+COALESCE(c.delta,0))/`+factor+`),8) used,
- ROUND(COALESCE(SUM((`+codingProjectedEstimateSQL("$3::timestamptz")+`)/`+factor+`) FILTER(WHERE q.state IN('pending','unmetered')),0),8) pending,
+ SELECT q.account_id,ROUND(SUM(((q.points+COALESCE(c.delta,0))*`+weight+`)/`+factor+`),8) used,
+ ROUND(COALESCE(SUM(((`+codingProjectedEstimateSQL("$3::timestamptz")+`)*`+weight+`)/`+factor+`) FILTER(WHERE q.state IN('pending','unmetered')),0),8) pending,
  COUNT(*) FILTER(WHERE q.state='pending') pending_count,COUNT(*) FILTER(WHERE q.state='unmetered') unmetered_count,
  BOOL_OR(q.state='imported') imported,MAX(GREATEST(q.updated_at,c.created_at)) updated_at
  FROM coding_quota_requests q LEFT JOIN coding_quota_corrections c ON c.request_row_id=q.id

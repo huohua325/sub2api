@@ -70,7 +70,7 @@ func readAPIFallbackAdmissionUsage(ctx context.Context, tx *sql.Tx, user int64, 
 	out.PeriodStart, out.PeriodEnd = reading.Start, reading.End
 	var uncertain int
 	err = tx.QueryRowContext(ctx, `WITH RECURSIVE `+codingCapacityCTE("$5::timestamptz")+`
- SELECT COALESCE(ROUND(SUM(r.estimated_points/`+codingCapacityFactorSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$5::timestamptz"))+`),8),0)::text,
+ SELECT COALESCE(ROUND(SUM((r.estimated_points*`+codingAccountWeightSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$5::timestamptz"), "$5::timestamptz")+`)/`+codingCapacityFactorSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$5::timestamptz"))+`),8),0)::text,
  COUNT(*) FILTER(WHERE r.state='unresolved' OR NOT r.reliable OR r.estimated_points IS NULL)
  FROM coding_quota_reservations r WHERE r.user_id=$1 AND r.purpose=$2
  AND r.started_at>=$3 AND r.started_at<$4 AND r.state IN('reserved','sent','handoff','unresolved')`,

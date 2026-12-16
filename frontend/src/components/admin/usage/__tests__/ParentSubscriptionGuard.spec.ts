@@ -7,6 +7,8 @@ const api = vi.hoisted(() => ({
   resync: vi.fn(),
   previewAudit: vi.fn(),
   applyAudit: vi.fn(),
+  listWeights: vi.fn(),
+  setWeight: vi.fn(),
 }))
 
 vi.mock('@/api/admin/usageMonitor', async () => {
@@ -16,6 +18,8 @@ vi.mock('@/api/admin/usageMonitor', async () => {
     resyncParentSubscription: api.resync,
     previewParentQuotaAudit: api.previewAudit,
     applyParentQuotaAudit: api.applyAudit,
+    listParentPointWeights: api.listWeights,
+    setParentPointWeight: api.setWeight,
   }
 })
 
@@ -71,6 +75,8 @@ beforeEach(() => {
   api.resync.mockReset()
   api.previewAudit.mockReset()
   api.applyAudit.mockReset()
+  api.listWeights.mockReset()
+  api.setWeight.mockReset()
 })
 
 function mountParents(parents: UsageMonitorParent[]) {
@@ -207,6 +213,107 @@ describe('UsageMonitorParents subscription guard & audit flows', () => {
     expect(w.emitted('changed')).toHaveLength(1)
     expect(w.find('[data-testid="audit-all-corrected"]').exists()).toBe(true)
     expect(w.find('[data-testid="audit-apply-btn"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('warns on unweighted OpenAI Plus parent and saves confirmed capacity weight', async () => {
+    api.listWeights
+      .mockResolvedValueOnce({
+        account_id: 18,
+        account_name: 'GPT plus 1 #1',
+        platform: 'openai',
+        purpose: 'openai',
+        current_weight: '1',
+        configured: false,
+        items: [],
+      })
+      .mockResolvedValueOnce({
+        account_id: 18,
+        account_name: 'GPT plus 1 #1',
+        platform: 'openai',
+        purpose: 'openai',
+        current_weight: '0.2',
+        configured: true,
+        effective_at: '2026-12-16T12:00:00Z',
+        current_note: 'Plus 1/5 Pro 100',
+        items: [
+          {
+            id: 1,
+            account_id: 18,
+            purpose: 'openai',
+            effective_at: '2026-12-16T12:00:00Z',
+            point_weight: '0.2',
+            actor: 'admin:2',
+            note: 'Plus 1/5 Pro 100',
+            created_at: '2026-12-16T12:00:00Z',
+          },
+        ],
+      })
+    api.setWeight.mockResolvedValueOnce({
+      account_id: 18,
+      account_name: 'GPT plus 1 #1',
+      platform: 'openai',
+      purpose: 'openai',
+      previous_weight: '1',
+      current_weight: '0.2',
+      record: {
+        id: 1,
+        account_id: 18,
+        purpose: 'openai',
+        effective_at: '2026-12-16T12:00:00Z',
+        point_weight: '0.2',
+        actor: 'admin:2',
+        note: 'Plus 1/5 Pro 100',
+        created_at: '2026-12-16T12:00:00Z',
+      },
+    })
+
+    const w = mountParents([
+      makeParent({
+        account_id: 18,
+        name: 'GPT plus 1 #1',
+        platform: 'openai',
+        purpose: 'openai',
+        subscription_tier: 'plus',
+        subscription_alert: null,
+        meter_anomaly: null,
+        point_weight: '1',
+        point_weight_configured: false,
+        official_used_percent: '0',
+        official_remaining_percent: '100',
+      }),
+    ])
+
+    expect(w.find('[data-testid="parent-point-weight-18"]').exists()).toBe(true)
+    expect(w.find('[data-testid="parent-unweighted-plus-18"]').exists()).toBe(true)
+
+    await w.get('[data-testid="point-weight-btn-18"]').trigger('click')
+    await flushPromises()
+    expect(api.listWeights).toHaveBeenCalledWith(18)
+    expect(w.find('[data-testid="point-weight-history-empty"]').exists()).toBe(true)
+
+    await w.get('[data-testid="point-weight-preset-0.2"]').trigger('click')
+    await w.get('[data-testid="point-weight-save-btn"]').trigger('click')
+    expect(w.get('[data-testid="point-weight-error"]').text()).toBe('admin.usageMonitor.pointWeightNoteRequired')
+    expect(api.setWeight).not.toHaveBeenCalled()
+
+    await w.get('[data-testid="point-weight-note"]').setValue('Plus 1/5 Pro 100')
+    await w.get('[data-testid="point-weight-save-btn"]').trigger('click')
+    expect(w.get('[data-testid="point-weight-error"]').text()).toBe('admin.usageMonitor.pointWeightConfirmRequired')
+    expect(api.setWeight).not.toHaveBeenCalled()
+
+    await w.get('[data-testid="point-weight-confirm"]').setValue(true)
+    await w.get('[data-testid="point-weight-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(api.setWeight).toHaveBeenCalledWith(18, {
+      point_weight: '0.2',
+      note: 'Plus 1/5 Pro 100',
+      confirm: true,
+    })
+    expect(w.find('[data-testid="point-weight-status"]').exists()).toBe(true)
+    expect(w.find('[data-testid="point-weight-history"]').exists()).toBe(true)
+    expect(w.emitted('changed')).toHaveLength(1)
     w.unmount()
   })
 })

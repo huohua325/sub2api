@@ -106,7 +106,7 @@ func (r *UsageMonitorRepository) ReserveCodingQuota(ctx context.Context, in serv
 	var reserved string
 	var active, unknown, unresolved int
 	err = tx.QueryRowContext(ctx, `WITH RECURSIVE `+codingCapacityCTE("$6::timestamptz")+`
- SELECT COALESCE(ROUND(SUM(r.estimated_points/`+codingCapacityFactorSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$6::timestamptz"))+`) FILTER(WHERE started_at>=$3 AND started_at<$4),8),0)::text,
+ SELECT COALESCE(ROUND(SUM((r.estimated_points*`+codingAccountWeightSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$6::timestamptz"), "$6::timestamptz")+`)/`+codingCapacityFactorSQL("r.account_id", "r.purpose", codingReservationBasisSQL("$6::timestamptz"))+`) FILTER(WHERE started_at>=$3 AND started_at<$4),8),0)::text,
  COUNT(*) FILTER(WHERE state IN('reserved','sent','handoff')),
  COUNT(*) FILTER(WHERE (state='unresolved' OR NOT reliable OR estimated_points IS NULL) AND started_at>=$3 AND started_at<$4),
  COUNT(*) FILTER(WHERE state='unresolved' AND started_at>=$3 AND started_at<$4)
@@ -123,6 +123,10 @@ func (r *UsageMonitorRepository) ReserveCodingQuota(ctx context.Context, in serv
  AND q.official_window_end BETWEEN m.window_end-INTERVAL '5 minutes' AND m.window_end+INTERVAL '5 minutes')
  FROM coding_quota_meters m WHERE m.account_id=$1 AND m.purpose=$2`, in.AccountID, in.Purpose, in.Now).Scan(&rate, &observed, &end, &samples)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return out, err
+	}
+	accountWeight, err := readCodingAccountWeightTx(ctx, tx, in.AccountID, in.Purpose, in.Now)
+	if err != nil {
 		return out, err
 	}
 	weight, we := decimal.NewFromString(in.Weight)
@@ -151,7 +155,7 @@ func (r *UsageMonitorRepository) ReserveCodingQuota(ctx context.Context, in serv
 	}
 	if reliable {
 		reserve, _ := decimal.NewFromString(reserved)
-		amount := weight.Mul(multiplier).Round(8)
+		amount := weight.Mul(multiplier).Mul(accountWeight).Round(8)
 		if used.Add(pending).Add(reserve).Add(amount).LessThanOrEqual(limit) {
 			mode = "normal"
 			reason = "within_budget"

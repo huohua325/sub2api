@@ -57,10 +57,14 @@ type UsageMonitorParent struct {
 	Oversubscribe            UsageMonitorOversubscribe `json:"oversubscribe"`
 	// Inactive means new requests are not scheduled here. The current official
 	// window still counts toward each person's points until that window ends.
-	Inactive          bool                `json:"inactive,omitempty"`
-	SubscriptionTier  string              `json:"subscription_tier,omitempty"`
-	SubscriptionAlert *SubscriptionAlert  `json:"subscription_alert,omitempty"`
-	MeterAnomaly      *CodingMeterAnomaly `json:"meter_anomaly,omitempty"`
+	Inactive               bool                `json:"inactive,omitempty"`
+	SubscriptionTier       string              `json:"subscription_tier,omitempty"`
+	SubscriptionAlert      *SubscriptionAlert  `json:"subscription_alert,omitempty"`
+	MeterAnomaly           *CodingMeterAnomaly `json:"meter_anomaly,omitempty"`
+	PointWeight            string              `json:"point_weight,omitempty"`
+	PointWeightConfigured  bool                `json:"point_weight_configured,omitempty"`
+	PointWeightEffectiveAt *time.Time          `json:"point_weight_effective_at,omitempty"`
+	PointWeightNote        string              `json:"point_weight_note,omitempty"`
 }
 
 // UsageMonitorParentUser is one live user's gateway cost inside a parent window.

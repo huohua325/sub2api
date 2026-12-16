@@ -30,6 +30,23 @@ func codingRequestCapacityFactorSQL(alias string) string {
 		codingCapacityFactorSQL(alias+".account_id", alias+".purpose", alias+".started_at"))
 }
 
+// Account baseline point weights convert each parent's raw 0..100 official
+// weekly percent into unified personal points (default 1 when unconfigured).
+// Evaluating effective_at <= basis ensures later plan-tier changes never
+// retroactively rewrite historical requests or earlier capacity stages.
+func codingAccountWeightSQL(account, purpose, basis, asOf string) string {
+	return fmt.Sprintf(`COALESCE((SELECT w.point_weight FROM coding_quota_account_weights w
+ WHERE w.account_id=%s AND w.purpose=%s AND w.effective_at<=%s AND w.effective_at<=%s
+ ORDER BY w.effective_at DESC,w.id DESC LIMIT 1),1)`, account, purpose, basis, asOf)
+}
+
+// API fallback charges are already denominated in fixed personal points and
+// must never be rescaled by parent subscription baseline weights.
+func codingRequestPointWeightSQL(alias, asOf string) string {
+	return fmt.Sprintf(`CASE WHEN %s.metering_source='api_fallback' THEN 1 ELSE %s END`, alias,
+		codingAccountWeightSQL(alias+".account_id", alias+".purpose", alias+".started_at", asOf))
+}
+
 // Re-estimate unresolved history only with evidence from the same official
 // window and capacity stage. The unknown state and original estimate stay intact.
 // A different/absent window, missing rate or later meter cannot manufacture an

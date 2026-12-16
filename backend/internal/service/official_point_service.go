@@ -346,6 +346,12 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 				meterAnomalies = loaded
 			}
 		}
+		var accountWeights map[int64]CodingAccountPointWeight
+		if reader, ok := s.store.(codingAccountWeightReader); ok {
+			if loaded, wErr := reader.ListCurrentCodingAccountWeights(ctx, view.GeneratedAt); wErr == nil {
+				accountWeights = loaded
+			}
+		}
 		for i := range view.Parents {
 			text := budget.ForPurpose(view.Parents[i].Purpose)
 			if text != "" {
@@ -354,6 +360,17 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 			if anomaly, ok := meterAnomalies[view.Parents[i].AccountID]; ok {
 				copied := anomaly
 				view.Parents[i].MeterAnomaly = &copied
+			}
+			if accountWeights != nil {
+				if weight, ok := accountWeights[view.Parents[i].AccountID]; ok {
+					effective := weight.EffectiveAt.UTC()
+					view.Parents[i].PointWeight = FormatCodingPointWeightText(weight.PointWeight)
+					view.Parents[i].PointWeightConfigured = true
+					view.Parents[i].PointWeightEffectiveAt = &effective
+					view.Parents[i].PointWeightNote = weight.Note
+				} else {
+					view.Parents[i].PointWeight = defaultCodingAccountPointWeight
+				}
 			}
 		}
 		summaries := map[int64]map[string]CodingReservationSummary{}

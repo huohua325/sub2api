@@ -20,6 +20,16 @@
             >
               {{ t('admin.usageMonitor.subscriptionTierLabel') }}: {{ parent.subscription_tier }}
             </span>
+            <span
+              v-if="parent.point_weight"
+              class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums"
+              :class="parent.point_weight_configured
+                ? 'bg-primary-50 text-primary-700 dark:bg-primary-950/50 dark:text-primary-200'
+                : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'"
+              :data-testid="`parent-point-weight-${parent.account_id}`"
+            >
+              {{ t('admin.usageMonitor.pointWeightBadge', { weight: parent.point_weight }) }}
+            </span>
           </div>
           <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
             {{ purposeLabel(parent.purpose) }}
@@ -48,6 +58,14 @@
               @click="openAudit(parent)"
             >
               {{ t('admin.usageMonitor.auditButton') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :data-testid="`point-weight-btn-${parent.account_id}`"
+              @click="openPointWeight(parent)"
+            >
+              {{ t('admin.usageMonitor.pointWeightButton') }}
             </button>
           </div>
         </div>
@@ -101,6 +119,15 @@
               })
             }}
           </p>
+        </div>
+
+        <div
+          v-if="isUnweightedPlusParent(parent)"
+          class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200"
+          :data-testid="`parent-unweighted-plus-${parent.account_id}`"
+        >
+          <p class="font-semibold">{{ t('admin.usageMonitor.pointWeightPlusHintTitle') }}</p>
+          <p class="mt-1">{{ t('admin.usageMonitor.pointWeightPlusHintDetail') }}</p>
         </div>
 
         <div v-if="parent.official_used_percent != null" class="h-2 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700">
@@ -329,6 +356,119 @@
         </div>
       </template>
     </BaseDialog>
+
+    <BaseDialog
+      :show="weightTarget !== null"
+      :title="t('admin.usageMonitor.pointWeightModalTitle')"
+      width="normal"
+      @close="closePointWeight"
+    >
+      <div v-if="weightTarget" class="space-y-4">
+        <p class="text-sm font-medium text-gray-900 dark:text-white">
+          {{ weightTarget.name }} (#{{ weightTarget.account_id }})
+          <span v-if="weightTarget.subscription_tier" class="ml-2 text-xs text-gray-500 dark:text-gray-400">
+            {{ weightTarget.subscription_tier }}
+          </span>
+        </p>
+        <p class="text-sm text-gray-600 dark:text-gray-300">
+          {{ t('admin.usageMonitor.pointWeightModalHint') }}
+        </p>
+        <p class="rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-700 dark:bg-dark-800 dark:text-gray-200">
+          {{ t('admin.usageMonitor.pointWeightCurrent', { weight: weightHistory?.current_weight ?? weightTarget.point_weight ?? '1' }) }}
+        </p>
+        <div class="space-y-2">
+          <label class="block">
+            <span class="text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.usageMonitor.pointWeightInputLabel') }}</span>
+            <input
+              v-model="weightInput"
+              type="text"
+              inputmode="decimal"
+              class="input mt-1 w-full tabular-nums"
+              :placeholder="t('admin.usageMonitor.pointWeightInputPlaceholder')"
+              data-testid="point-weight-input"
+              :disabled="weightSaving"
+            />
+          </label>
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-for="preset in pointWeightPresets"
+              :key="preset.value"
+              type="button"
+              class="btn btn-secondary btn-xs"
+              :data-testid="`point-weight-preset-${preset.value}`"
+              :disabled="weightSaving"
+              @click="weightInput = preset.value"
+            >
+              {{ t(preset.labelKey) }}
+            </button>
+          </div>
+        </div>
+        <label class="block">
+          <span class="text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.usageMonitor.pointWeightNoteLabel') }}</span>
+          <textarea
+            v-model="weightNote"
+            class="input mt-1 w-full"
+            rows="2"
+            maxlength="2000"
+            :placeholder="t('admin.usageMonitor.pointWeightNotePlaceholder')"
+            data-testid="point-weight-note"
+            :disabled="weightSaving"
+          />
+        </label>
+        <label class="flex items-start gap-2.5 text-sm text-gray-700 dark:text-gray-200">
+          <input
+            v-model="weightConfirm"
+            type="checkbox"
+            class="mt-1 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+            data-testid="point-weight-confirm"
+            :disabled="weightSaving"
+          />
+          <span>{{ t('admin.usageMonitor.pointWeightConfirmLabel') }}</span>
+        </label>
+        <div class="space-y-2">
+          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.pointWeightHistoryTitle') }}</p>
+          <p v-if="weightLoading" class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.loading') }}</p>
+          <p
+            v-else-if="!weightHistory || weightHistory.items.length === 0"
+            class="text-xs text-gray-500 dark:text-gray-400"
+            data-testid="point-weight-history-empty"
+          >
+            {{ t('admin.usageMonitor.pointWeightHistoryEmpty') }}
+          </p>
+          <ul
+            v-else
+            class="max-h-40 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 text-xs dark:divide-dark-700 dark:border-dark-700"
+            data-testid="point-weight-history"
+          >
+            <li v-for="item in weightHistory.items" :key="item.id" class="px-3 py-2 text-gray-700 dark:text-gray-200">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium tabular-nums">1% = {{ item.point_weight }} {{ t('admin.usageMonitor.pointUnit') }}</span>
+                <span class="text-gray-500">{{ formatDateTime(item.effective_at) }}</span>
+              </div>
+              <p class="mt-0.5 text-gray-500 dark:text-gray-400">{{ item.actor }} · {{ item.note }}</p>
+            </li>
+          </ul>
+        </div>
+        <p v-if="weightError" class="text-sm text-red-600 dark:text-red-400" role="alert" data-testid="point-weight-error">{{ weightError }}</p>
+        <p v-if="weightStatus" class="text-sm text-green-700 dark:text-green-400" data-testid="point-weight-status">{{ weightStatus }}</p>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-3">
+          <button type="button" class="btn btn-secondary" :disabled="weightSaving" @click="closePointWeight">
+            {{ t('admin.usageMonitor.closeModal') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-testid="point-weight-save-btn"
+            :disabled="weightSaving"
+            @click="submitPointWeight"
+          >
+            {{ weightSaving ? t('admin.usageMonitor.pointWeightSaving') : t('admin.usageMonitor.pointWeightSave') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
   </section>
 </template>
 
@@ -339,10 +479,13 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import { formatDateTime } from '@/utils/format'
 import {
   applyParentQuotaAudit,
+  listParentPointWeights,
   previewParentQuotaAudit,
   resyncParentSubscription,
+  setParentPointWeight,
   usageMonitorErrorText,
   type CodingQuotaAuditPreviewResult,
+  type ParentPointWeightHistory,
   type UsageMonitorParent,
   type UsageMonitorUser,
 } from '@/api/admin/usageMonitor'
@@ -378,6 +521,104 @@ const auditPreview = ref<CodingQuotaAuditPreviewResult | null>(null)
 const auditNote = ref('')
 const auditError = ref('')
 const auditStatus = ref('')
+
+const weightTarget = ref<UsageMonitorParent | null>(null)
+const weightHistory = ref<ParentPointWeightHistory | null>(null)
+const weightLoading = ref(false)
+const weightSaving = ref(false)
+const weightInput = ref('1')
+const weightNote = ref('')
+const weightConfirm = ref(false)
+const weightError = ref('')
+const weightStatus = ref('')
+
+const pointWeightPresets = [
+  { value: '0.2', labelKey: 'admin.usageMonitor.pointWeightPresetPlus' },
+  { value: '0.5', labelKey: 'admin.usageMonitor.pointWeightPresetHalf' },
+  { value: '1', labelKey: 'admin.usageMonitor.pointWeightPresetStandard' },
+  { value: '2', labelKey: 'admin.usageMonitor.pointWeightPresetDouble' },
+]
+
+function isUnweightedPlusParent(parent: UsageMonitorParent): boolean {
+  return (
+    parent.platform === 'openai' &&
+    (parent.subscription_tier || '').trim().toLowerCase() === 'plus' &&
+    !parent.point_weight_configured
+  )
+}
+
+function openPointWeight(parent: UsageMonitorParent) {
+  weightTarget.value = parent
+  weightHistory.value = null
+  weightInput.value = parent.point_weight || '1'
+  weightNote.value = ''
+  weightConfirm.value = false
+  weightError.value = ''
+  weightStatus.value = ''
+  void loadPointWeightHistory()
+}
+
+function closePointWeight() {
+  if (weightSaving.value) return
+  weightTarget.value = null
+}
+
+async function loadPointWeightHistory() {
+  if (!weightTarget.value) return
+  weightLoading.value = true
+  weightError.value = ''
+  try {
+    const res = await listParentPointWeights(weightTarget.value.account_id)
+    weightHistory.value = res
+    if (!weightSaving.value && !weightStatus.value) {
+      weightInput.value = res.current_weight || '1'
+    }
+  } catch (error) {
+    weightError.value = usageMonitorErrorText(error) || t('admin.usageMonitor.pointWeightLoadFailed')
+  } finally {
+    weightLoading.value = false
+  }
+}
+
+async function submitPointWeight() {
+  if (!weightTarget.value || weightSaving.value) return
+  const rawWeight = weightInput.value.trim()
+  if (!/^[0-9]+(\.[0-9]{1,8})?$/.test(rawWeight) || Number(rawWeight) <= 0 || Number(rawWeight) > 100) {
+    weightError.value = t('admin.usageMonitor.pointWeightInvalid')
+    return
+  }
+  const trimmedNote = weightNote.value.trim()
+  if (!trimmedNote) {
+    weightError.value = t('admin.usageMonitor.pointWeightNoteRequired')
+    return
+  }
+  if (!weightConfirm.value) {
+    weightError.value = t('admin.usageMonitor.pointWeightConfirmRequired')
+    return
+  }
+  weightSaving.value = true
+  weightError.value = ''
+  weightStatus.value = ''
+  try {
+    const res = await setParentPointWeight(weightTarget.value.account_id, {
+      point_weight: rawWeight,
+      note: trimmedNote,
+      confirm: true,
+    })
+    weightStatus.value = t('admin.usageMonitor.pointWeightSaved', {
+      prev: res.previous_weight,
+      next: res.current_weight,
+    })
+    weightNote.value = ''
+    weightConfirm.value = false
+    emit('changed')
+    await loadPointWeightHistory()
+  } catch (error) {
+    weightError.value = usageMonitorErrorText(error) || t('admin.usageMonitor.pointWeightSaveFailed')
+  } finally {
+    weightSaving.value = false
+  }
+}
 
 function openResync(parent: UsageMonitorParent) {
   resyncTarget.value = parent

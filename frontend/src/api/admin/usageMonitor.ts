@@ -60,6 +60,10 @@ export interface UsageMonitorParent {
   subscription_tier?: string
   subscription_alert?: SubscriptionAlert | null
   meter_anomaly?: CodingMeterAnomaly | null
+  point_weight?: string
+  point_weight_configured?: boolean
+  point_weight_effective_at?: string | null
+  point_weight_note?: string
   official_used_percent: string | null
   official_remaining_percent: string | null
   official_reset_at: string | null
@@ -406,6 +410,66 @@ export async function applyParentQuotaAudit(
 ): Promise<CodingQuotaAuditApplyResult> {
   const { data } = await apiClient.post<CodingQuotaAuditApplyResult>(
     `/admin/usage-monitor/parents/${accountId}/quota-audit/apply`,
+    body,
+  )
+  return data
+}
+
+export interface CodingAccountPointWeight {
+  id: number
+  account_id: number
+  purpose: string
+  effective_at: string
+  point_weight: string
+  actor: string
+  note: string
+  created_at: string
+}
+
+export interface ParentPointWeightHistory {
+  account_id: number
+  account_name: string
+  platform: string
+  purpose: string
+  current_weight: string
+  configured: boolean
+  effective_at?: string | null
+  current_note?: string
+  items: CodingAccountPointWeight[]
+}
+
+export interface SetParentPointWeightRequest {
+  point_weight: string
+  effective_at?: string
+  note: string
+  confirm: true
+}
+
+export interface SetParentPointWeightResult {
+  account_id: number
+  account_name: string
+  platform: string
+  purpose: string
+  previous_weight: string
+  current_weight: string
+  record: CodingAccountPointWeight
+}
+
+export async function listParentPointWeights(
+  accountId: number,
+): Promise<ParentPointWeightHistory> {
+  const { data } = await apiClient.get<ParentPointWeightHistory>(
+    `/admin/usage-monitor/parents/${accountId}/point-weights`,
+  )
+  return data
+}
+
+export async function setParentPointWeight(
+  accountId: number,
+  body: SetParentPointWeightRequest,
+): Promise<SetParentPointWeightResult> {
+  const { data } = await apiClient.post<SetParentPointWeightResult>(
+    `/admin/usage-monitor/parents/${accountId}/point-weight`,
     body,
   )
   return data
