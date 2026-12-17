@@ -25,6 +25,14 @@ type codingQuotaQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+// Legacy charges without a recorded pool can use the original bill's group.
+// A missing bill leaves the charge in the shared pool.
+const codingRequestPoolJoinSQL = `
+ LEFT JOIN usage_logs quota_bill ON q.quota_group_id IS NULL
+   AND quota_bill.request_id=q.request_id AND quota_bill.api_key_id=q.api_key_id AND quota_bill.user_id=q.user_id
+ LEFT JOIN coding_quota_isolated_groups quota_pool ON quota_pool.group_id=COALESCE(q.quota_group_id,quota_bill.group_id)
+   AND quota_pool.enabled AND quota_pool.purpose=q.purpose`
+
 func readCodingQuotas(ctx context.Context, db codingQuotaQueryer, users []int64, now time.Time) ([]service.CodingQuotaReading, error) {
 	return readCodingQuotasAt(ctx, db, users, now, now)
 }
@@ -47,9 +55,8 @@ WITH RECURSIVE `+codingCapacityCTE("$3::timestamptz")+`, pools AS (
    NOT COALESCE((to_jsonb(g)->>'is_exclusive')::boolean,FALSE)
    OR COALESCE(to_jsonb(u)->>'role','user')='admin'
    OR EXISTS(SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id=u.id AND uag.group_id=ig.group_id)
-   OR EXISTS(SELECT 1 FROM coding_quota_requests q2 LEFT JOIN api_keys k2 ON k2.id=q2.api_key_id
-     WHERE q2.user_id=u.id AND q2.purpose=ig.purpose
-       AND COALESCE(q2.quota_group_id,CASE WHEN k2.group_id=ig.group_id THEN ig.group_id ELSE 0 END)=ig.group_id)
+   OR EXISTS(SELECT 1 FROM coding_quota_requests q`+codingRequestPoolJoinSQL+`
+     WHERE q.user_id=u.id AND q.purpose=ig.purpose AND quota_pool.group_id=ig.group_id)
  )
 ), anchors AS (
  SELECT pl.id,pl.purpose,pl.group_id,pl.group_name,GREATEST(COALESCE(a.window_start,u.created_at),
@@ -77,14 +84,11 @@ FROM windows w LEFT JOIN LATERAL(
  ROUND(COALESCE(SUM(((`+codingProjectedEstimateSQL("$3::timestamptz")+`)*`+weight+`)/`+factor+`) FILTER(WHERE q.state IN('pending','unmetered')),0),8) pending,
  COUNT(*) FILTER(WHERE q.state='pending') pending_count,COUNT(*) FILTER(WHERE q.state='unmetered') unmetered_count,
  BOOL_OR(q.state='imported') imported,MAX(GREATEST(q.updated_at,c.created_at)) updated_at
- FROM coding_quota_requests q
- LEFT JOIN coding_quota_isolated_groups ig_req ON ig_req.group_id=q.quota_group_id AND ig_req.enabled AND ig_req.purpose=q.purpose
- LEFT JOIN api_keys k ON k.id=q.api_key_id
- LEFT JOIN coding_quota_isolated_groups ig_key ON ig_key.group_id=k.group_id AND ig_key.enabled AND ig_key.purpose=q.purpose
+ FROM coding_quota_requests q`+codingRequestPoolJoinSQL+`
  LEFT JOIN coding_quota_corrections c ON c.request_row_id=q.id
  LEFT JOIN coding_quota_meters m ON m.account_id=q.account_id AND m.purpose=q.purpose
  WHERE q.user_id=w.id AND q.purpose=w.purpose
- AND COALESCE(ig_req.group_id,COALESCE(ig_key.group_id,0))=w.group_id
+ AND COALESCE(quota_pool.group_id,0)=w.group_id
  AND q.started_at>=w.start AND q.started_at<w.start+INTERVAL '168 hours'
  AND NOT EXISTS (SELECT 1 FROM personal_quota_reset_requests pr
  JOIN personal_quota_resets pe ON pe.id=pr.reset_id
@@ -188,7 +192,10 @@ func recordCodingQuotaCharge(ctx context.Context, tx *sql.Tx, cmd *service.Usage
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO coding_quota_requests(request_id,api_key_id,user_id,purpose,account_id,quota_group_id,
  started_at,completed_at,official_window_end,weight,estimated_points,state)
- VALUES($1,$2,$3,$4,$5,COALESCE($11::bigint,(SELECT ig.group_id FROM api_keys k JOIN coding_quota_isolated_groups ig ON ig.group_id=k.group_id AND ig.enabled AND ig.purpose=$4 WHERE k.id=$2)),
+ VALUES($1,$2,$3,$4,$5,CASE WHEN $12<>'' THEN
+   (SELECT r.quota_group_id FROM coding_quota_reservations r WHERE r.id=$12 AND r.api_key_id=$2 AND r.user_id=$3 AND r.purpose=$4)
+ ELSE COALESCE($11::bigint,(SELECT ig.group_id FROM coding_quota_isolated_groups ig WHERE ig.group_id=$13 AND ig.enabled AND ig.purpose=$4))
+ END,
  $6,$7,$8,$9,COALESCE((SELECT CASE WHEN $6<calibration_started_at THEN
  (SELECT previous_rate FROM coding_quota_capacity_events e WHERE e.account_id=$5 AND e.purpose=$4 AND e.effective_at>$6
  AND e.window_end BETWEEN m.window_end-INTERVAL '5 minutes' AND m.window_end+INTERVAL '5 minutes' ORDER BY e.effective_at LIMIT 1)
@@ -196,7 +203,7 @@ func recordCodingQuotaCharge(ctx context.Context, tx *sql.Tx, cmd *service.Usage
  AND ($8::timestamptz IS NULL OR ABS(EXTRACT(EPOCH FROM(window_end-$8::timestamptz)))<=300)),0)*$9,
  CASE WHEN EXISTS(SELECT 1 FROM coding_quota_meters WHERE account_id=$5 AND $6<calibration_started_at) THEN 'unmetered' ELSE $10 END)
  ON CONFLICT(request_id,api_key_id) DO NOTHING`, cmd.RequestID, cmd.APIKeyID, cmd.UserID, purpose, v.AccountID,
-		v.StartedAt.UTC(), v.CompletedAt.UTC(), window, weight.String(), state, quotaGroupArg)
+		v.StartedAt.UTC(), v.CompletedAt.UTC(), window, weight.String(), state, quotaGroupArg, cmd.CodingReservationID, v.RequestGroupID)
 	return err
 }
 

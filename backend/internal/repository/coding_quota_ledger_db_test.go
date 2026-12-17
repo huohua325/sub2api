@@ -48,7 +48,7 @@ func quotaTestDB(t *testing.T, seed string) (*sql.DB, *UsageMonitorRepository, t
  CREATE TABLE account_groups(account_id bigint,group_id bigint);
  CREATE TABLE settings(key text PRIMARY KEY,value text,updated_at timestamptz NOT NULL DEFAULT NOW());
  CREATE TABLE user_purpose_allowances(user_id bigint,purpose text,limit_amount numeric(20,8),used_amount numeric(20,8),period text,window_start timestamptz,updated_at timestamptz NOT NULL DEFAULT NOW(),PRIMARY KEY(user_id,purpose));
- CREATE TABLE usage_logs(id bigint,user_id bigint,official_account_id bigint,official_reset_at timestamptz,actual_cost numeric,created_at timestamptz,request_id text,api_key_id bigint,input_cost numeric,total_cost numeric);
+ CREATE TABLE usage_logs(id bigint,user_id bigint,official_account_id bigint,official_reset_at timestamptz,actual_cost numeric,created_at timestamptz,request_id text,api_key_id bigint,input_cost numeric,total_cost numeric,group_id bigint,UNIQUE(request_id,api_key_id));
  CREATE TABLE usage_billing_dedup(id bigint GENERATED ALWAYS AS IDENTITY,request_id text,api_key_id bigint,request_fingerprint text,UNIQUE(request_id,api_key_id));
  CREATE TABLE usage_billing_dedup_archive(request_id text,api_key_id bigint,request_fingerprint text);
  INSERT INTO settings VALUES('official_point_budget','{"openai":"50","grok":"80"}',NOW());

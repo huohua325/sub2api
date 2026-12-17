@@ -49,12 +49,9 @@ func (r *UsageMonitorRepository) ReadCodingReservationSummariesForReadings(ctx c
  JOIN wanted w ON w.user_id=r.user_id AND w.purpose=r.purpose AND w.group_id=COALESCE(r.quota_group_id,0) WHERE t.state<>'applied' GROUP BY r.user_id,r.purpose,COALESCE(r.quota_group_id,0)
 ), corrections AS (
  SELECT w.user_id,w.purpose,w.group_id,ROUND(SUM((c.delta*`+codingRequestPointWeightSQL("q", "$3::timestamptz")+`)/`+codingRequestCapacityFactorSQL("q")+`),8)::text delta FROM wanted w
- JOIN coding_quota_requests q ON q.user_id=w.user_id AND q.purpose=w.purpose AND q.started_at>=w.start_at AND q.started_at<w.end_at
- LEFT JOIN coding_quota_isolated_groups ig_req ON ig_req.group_id=q.quota_group_id AND ig_req.enabled AND ig_req.purpose=q.purpose
- LEFT JOIN api_keys k ON k.id=q.api_key_id
- LEFT JOIN coding_quota_isolated_groups ig_key ON ig_key.group_id=k.group_id AND ig_key.enabled AND ig_key.purpose=q.purpose
+ JOIN coding_quota_requests q ON q.user_id=w.user_id AND q.purpose=w.purpose AND q.started_at>=w.start_at AND q.started_at<w.end_at`+codingRequestPoolJoinSQL+`
  JOIN coding_quota_corrections c ON c.request_row_id=q.id
- WHERE COALESCE(ig_req.group_id,COALESCE(ig_key.group_id,0))=w.group_id
+ WHERE COALESCE(quota_pool.group_id,0)=w.group_id
  GROUP BY w.user_id,w.purpose,w.group_id
 ), latest AS (
  SELECT DISTINCT ON(r.user_id,r.purpose,COALESCE(r.quota_group_id,0)) r.*,COALESCE(r.quota_group_id,0) AS group_id FROM coding_quota_reservations r

@@ -69,14 +69,15 @@ type OfficialQuotaObservation struct {
 // CodingQuotaCharge is written in the same transaction as billing deduplication.
 // Weight is a pre-discount model cost, not a user's selling-price multiplier.
 type CodingQuotaCharge struct {
-	AccountID    int64
-	Purpose      string
-	QuotaGroupID *int64
-	Weight       string
-	StartedAt   time.Time
-	CompletedAt time.Time
-	Observation *OfficialQuotaObservation
-	Baseline    *OfficialQuotaObservation
+	AccountID      int64
+	Purpose        string
+	QuotaGroupID   *int64
+	RequestGroupID int64 `json:",omitempty"`
+	Weight         string
+	StartedAt      time.Time
+	CompletedAt    time.Time
+	Observation    *OfficialQuotaObservation
+	Baseline       *OfficialQuotaObservation
 }
 
 // CodingQuotaReset is an auditable, idempotent platform-wide event. An account

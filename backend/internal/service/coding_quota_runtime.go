@@ -44,6 +44,9 @@ func codingChargeForUsage(log *UsageLog, p *postUsageBillingParams) *CodingQuota
 	}
 	v := &CodingQuotaCharge{AccountID: *log.OfficialAccountID, Purpose: chargePurpose,
 		Weight: decimal.NewFromFloat(weight).String(), StartedAt: started, CompletedAt: log.CreatedAt}
+	if log.GroupID != nil {
+		v.RequestGroupID = *log.GroupID
+	}
 	if log.OfficialUsedPercent != nil && log.OfficialResetAt != nil && log.OfficialObservedAt != nil {
 		source := "unknown"
 		if log.OfficialSource != nil {

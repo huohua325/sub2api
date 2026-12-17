@@ -235,12 +235,9 @@ func (r *UsageMonitorRepository) ResetPersonalQuota(ctx context.Context, in serv
 	}
 	if in.Purpose != "experiment" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO personal_quota_reset_requests(request_row_id,reset_id)
- SELECT q.id,$1 FROM coding_quota_requests q
- LEFT JOIN coding_quota_isolated_groups ig_req ON ig_req.group_id=q.quota_group_id AND ig_req.enabled AND ig_req.purpose=q.purpose
- LEFT JOIN api_keys k ON k.id=q.api_key_id
- LEFT JOIN coding_quota_isolated_groups ig_key ON ig_key.group_id=k.group_id AND ig_key.enabled AND ig_key.purpose=q.purpose
+ SELECT q.id,$1 FROM coding_quota_requests q`+codingRequestPoolJoinSQL+`
  WHERE q.user_id=$2 AND q.purpose=$3
-   AND COALESCE(ig_req.group_id,COALESCE(ig_key.group_id,0))=$6
+   AND COALESCE(quota_pool.group_id,0)=$6
    AND q.started_at>=$4 AND q.started_at<$5
  ON CONFLICT(request_row_id,reset_id) DO NOTHING`, in.ID, in.UserID, in.Purpose, selected.PeriodStart, selected.PeriodEnd, targetGroupID)
 		if err != nil {
