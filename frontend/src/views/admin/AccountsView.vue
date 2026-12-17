@@ -1,6 +1,7 @@
 <template>
-  <AppLayout>
-    <TablePageLayout>
+  <AppLayout :page-header="false">
+    <h1 class="sr-only">{{ t('admin.accounts.title') }}</h1>
+    <TablePageLayout class="accounts-table-layout">
       <template #filters>
         <div class="flex flex-wrap-reverse items-start justify-between gap-3">
           <AccountTableFilters
@@ -2695,6 +2696,27 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.accounts-table-layout {
+  gap: 0.75rem;
+  height: auto;
+  min-height: 0;
+}
+
+.accounts-table-layout :deep(.table-header th),
+.accounts-table-layout :deep(.table-body td) {
+  padding-block: 0.625rem;
+}
+
+@media (min-width: 1024px) {
+  .accounts-table-layout {
+    height: calc(100dvh - var(--layout-header-height, 68px) - 4rem);
+  }
+
+  .accounts-table-layout :deep(.layout-section-scrollable) {
+    min-height: 18rem;
+  }
+}
+
 .account-tools-menu-item {
   @apply flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700;
 }
