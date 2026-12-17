@@ -127,7 +127,7 @@
           :data-testid="`parent-unweighted-plus-${parent.account_id}`"
         >
           <p class="font-semibold">{{ t('admin.usageMonitor.pointWeightPlusHintTitle') }}</p>
-          <p class="mt-1">{{ t('admin.usageMonitor.pointWeightPlusHintDetail') }}</p>
+        <p class="mt-1">{{ t('admin.usageMonitor.pointWeightPlusHintDetail', { weight: plusPointWeight }) }}</p>
         </div>
 
         <div v-if="parent.official_used_percent != null" class="h-2 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700">
@@ -399,7 +399,7 @@
               :disabled="weightSaving"
               @click="weightInput = preset.value"
             >
-              {{ t(preset.labelKey) }}
+              {{ t(preset.labelKey, { weight: preset.value }) }}
             </button>
           </div>
         </div>
@@ -532,25 +532,29 @@ const weightConfirm = ref(false)
 const weightError = ref('')
 const weightStatus = ref('')
 
+const plusPointWeight = '0.11'
 const pointWeightPresets = [
-  { value: '0.2', labelKey: 'admin.usageMonitor.pointWeightPresetPlus' },
+  { value: plusPointWeight, labelKey: 'admin.usageMonitor.pointWeightPresetPlus' },
   { value: '0.5', labelKey: 'admin.usageMonitor.pointWeightPresetHalf' },
   { value: '1', labelKey: 'admin.usageMonitor.pointWeightPresetStandard' },
   { value: '2', labelKey: 'admin.usageMonitor.pointWeightPresetDouble' },
 ]
 
-function isUnweightedPlusParent(parent: UsageMonitorParent): boolean {
+function isPlusParent(parent: UsageMonitorParent): boolean {
   return (
     parent.platform === 'openai' &&
-    (parent.subscription_tier || '').trim().toLowerCase() === 'plus' &&
-    !parent.point_weight_configured
+    (parent.subscription_tier || '').trim().toLowerCase() === 'plus'
   )
+}
+
+function isUnweightedPlusParent(parent: UsageMonitorParent): boolean {
+  return isPlusParent(parent) && !parent.point_weight_configured
 }
 
 function openPointWeight(parent: UsageMonitorParent) {
   weightTarget.value = parent
   weightHistory.value = null
-  weightInput.value = parent.point_weight || '1'
+  weightInput.value = isUnweightedPlusParent(parent) ? plusPointWeight : parent.point_weight || '1'
   weightNote.value = ''
   weightConfirm.value = false
   weightError.value = ''
@@ -564,19 +568,24 @@ function closePointWeight() {
 }
 
 async function loadPointWeightHistory() {
-  if (!weightTarget.value) return
+  const target = weightTarget.value
+  if (!target) return
+  const initialInput = weightInput.value
   weightLoading.value = true
   weightError.value = ''
   try {
-    const res = await listParentPointWeights(weightTarget.value.account_id)
+    const res = await listParentPointWeights(target.account_id)
+    if (weightTarget.value !== target) return
     weightHistory.value = res
-    if (!weightSaving.value && !weightStatus.value) {
-      weightInput.value = res.current_weight || '1'
+    if (!weightSaving.value && !weightStatus.value && weightInput.value === initialInput) {
+      weightInput.value = !res.configured && isPlusParent(target) ? plusPointWeight : res.current_weight || '1'
     }
   } catch (error) {
-    weightError.value = usageMonitorErrorText(error) || t('admin.usageMonitor.pointWeightLoadFailed')
+    if (weightTarget.value === target) {
+      weightError.value = usageMonitorErrorText(error) || t('admin.usageMonitor.pointWeightLoadFailed')
+    }
   } finally {
-    weightLoading.value = false
+    if (weightTarget.value === target) weightLoading.value = false
   }
 }
 

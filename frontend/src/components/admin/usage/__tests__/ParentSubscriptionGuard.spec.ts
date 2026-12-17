@@ -232,19 +232,19 @@ describe('UsageMonitorParents subscription guard & audit flows', () => {
         account_name: 'GPT plus 1 #1',
         platform: 'openai',
         purpose: 'openai',
-        current_weight: '0.2',
+        current_weight: '0.11',
         configured: true,
         effective_at: '2026-12-16T12:00:00Z',
-        current_note: 'Plus 1/5 Pro 100',
+        current_note: 'Recent Plus quota samples',
         items: [
           {
             id: 1,
             account_id: 18,
             purpose: 'openai',
             effective_at: '2026-12-16T12:00:00Z',
-            point_weight: '0.2',
+            point_weight: '0.11',
             actor: 'admin:2',
-            note: 'Plus 1/5 Pro 100',
+            note: 'Recent Plus quota samples',
             created_at: '2026-12-16T12:00:00Z',
           },
         ],
@@ -255,15 +255,15 @@ describe('UsageMonitorParents subscription guard & audit flows', () => {
       platform: 'openai',
       purpose: 'openai',
       previous_weight: '1',
-      current_weight: '0.2',
+      current_weight: '0.11',
       record: {
         id: 1,
         account_id: 18,
         purpose: 'openai',
         effective_at: '2026-12-16T12:00:00Z',
-        point_weight: '0.2',
+        point_weight: '0.11',
         actor: 'admin:2',
-        note: 'Plus 1/5 Pro 100',
+        note: 'Recent Plus quota samples',
         created_at: '2026-12-16T12:00:00Z',
       },
     })
@@ -291,13 +291,17 @@ describe('UsageMonitorParents subscription guard & audit flows', () => {
     await flushPromises()
     expect(api.listWeights).toHaveBeenCalledWith(18)
     expect(w.find('[data-testid="point-weight-history-empty"]').exists()).toBe(true)
+    const input = w.get<HTMLInputElement>('[data-testid="point-weight-input"]')
+    expect(input.element.value).toBe('0.11')
+    expect(api.setWeight).not.toHaveBeenCalled()
 
-    await w.get('[data-testid="point-weight-preset-0.2"]').trigger('click')
+    await input.setValue('0.15')
+    await w.get('[data-testid="point-weight-preset-0.11"]').trigger('click')
     await w.get('[data-testid="point-weight-save-btn"]').trigger('click')
     expect(w.get('[data-testid="point-weight-error"]').text()).toBe('admin.usageMonitor.pointWeightNoteRequired')
     expect(api.setWeight).not.toHaveBeenCalled()
 
-    await w.get('[data-testid="point-weight-note"]').setValue('Plus 1/5 Pro 100')
+    await w.get('[data-testid="point-weight-note"]').setValue('Recent Plus quota samples')
     await w.get('[data-testid="point-weight-save-btn"]').trigger('click')
     expect(w.get('[data-testid="point-weight-error"]').text()).toBe('admin.usageMonitor.pointWeightConfirmRequired')
     expect(api.setWeight).not.toHaveBeenCalled()
@@ -307,8 +311,8 @@ describe('UsageMonitorParents subscription guard & audit flows', () => {
     await flushPromises()
 
     expect(api.setWeight).toHaveBeenCalledWith(18, {
-      point_weight: '0.2',
-      note: 'Plus 1/5 Pro 100',
+      point_weight: '0.11',
+      note: 'Recent Plus quota samples',
       confirm: true,
     })
     expect(w.find('[data-testid="point-weight-status"]').exists()).toBe(true)
