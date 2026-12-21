@@ -649,6 +649,9 @@ func (s *BillingService) initFallbackPricing() {
 		LongContextInputMultiplier:         2,
 		LongContextOutputMultiplier:        1.5,
 	}
+	// GPT-6.3 Astra shares the static token rates of 6.2 Astra ($8/$40 per 1M).
+	// Request-specific tier policies are applied to a copy after resolving the model.
+	s.fallbackPrices["gpt-6.3-astra"] = s.fallbackPrices["gpt-6.2-astra"]
 	s.fallbackPrices["gpt-6.1-sol"] = &ModelPricing{
 		InputPricePerToken:                 2e-6,
 		InputPricePerTokenPriority:         4e-6,
@@ -795,10 +798,17 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 
-	// TypeSafe Jev bills input tokens only: $0.042 per million tokens.
-	s.fallbackPrices["jev-latest"] = &ModelPricing{
+	// TypeSafe Jev（System One 决策模型）：输入 $0.042/M、输出免费。仅输入计费，不设缓存价。
+	// Source: https://docs.typesafe.ai/models（当前版本 1.16.0 / 1.14.0 / 1.13.0）
+	// 按标准列表价记账，不采用 docs 对 jev-1.16.0 的限时 50% 促销价（至 2026-12-31），
+	// 与仓库其它模型采用列表价的口径一致，避免回退价随促销到期失效。
+	// 任意 jev-* 版本/别名另由 getFallbackPricing 按家族匹配。
+	jevPricing := &ModelPricing{
 		InputPricePerToken:  0.042 / 1_000_000,
 		OutputPricePerToken: 0,
+	}
+	for _, model := range []string{"jev-latest", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0", "jev-preview"} {
+		s.fallbackPrices[model] = jevPricing
 	}
 
 	// ---- 智谱 GLM（Z.AI）----
@@ -1061,6 +1071,16 @@ func (s *BillingService) initFallbackPricing() {
 	// 语义，getFallbackPricing 末尾 return nil），显式拒绝而非误配。
 	// gpt-oss 两档（120b / 20b）价差约 4 倍，匹配必须按完整 tag 前缀分开，
 	// 禁止裸 "gpt-oss" 前缀（见 getFallbackPricing）。
+	// Clef / Clef-2（System One 决策模型）：输入 $0.24/M、输出免费（定价页输出标 "-"）。
+	// Source: https://ollama.com/pricing
+	// 无已公布缓存输入价，System One 只回报 input/output token，故仅输入计费、
+	// 不设 CacheReadPricePerToken（与 Jev 一致，不臆造缓存价）。
+	clefPricing := &ModelPricing{
+		InputPricePerToken:  0.24 / 1_000_000,
+		OutputPricePerToken: 0,
+	}
+	s.fallbackPrices["clef"] = clefPricing
+	s.fallbackPrices["clef-2"] = clefPricing
 	s.fallbackPrices["gpt-oss:120b"] = &ModelPricing{
 		InputPricePerToken:     0.15e-6,  // $0.15 per MTok
 		OutputPricePerToken:    0.60e-6,  // $0.60 per MTok
@@ -1234,7 +1254,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 			ImageOutputPricePerToken: p.OutputCostPerImageToken,
 		}
 	}
-	if modelLower == "jev-latest" {
+	// TypeSafe Jev：jev-latest、带版本 jev-* 与 jev-preview 别名统一按输入 $0.042/M。
+	// Source: https://docs.typesafe.ai/models
+	if modelLower == "jev-latest" || strings.HasPrefix(modelLower, "jev-") {
 		return s.fallbackPrices["jev-latest"]
 	}
 
@@ -1451,6 +1473,15 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// 兜底。前缀/子串规则天然覆盖 "-cloud" 变体（真实请求形态，见
 	// openai_gateway_ollama_cloud_max_tokens_test.go）与其它 tag 后缀。未列出的
 	// ollama 模型名沿用白名单语义：落到函数末尾 return nil（拒绝计费）。
+	// Clef / Clef-2（System One 决策模型）：输入 $0.24/M、输出免费。
+	// Source: https://ollama.com/pricing
+	// 仅精确名与 tag 前缀匹配，禁止裸 "clef" 子串以免误命中无关模型。
+	if modelLower == "clef" || strings.HasPrefix(modelLower, "clef:") {
+		return s.fallbackPrices["clef"]
+	}
+	if modelLower == "clef-2" || strings.HasPrefix(modelLower, "clef-2:") {
+		return s.fallbackPrices["clef-2"]
+	}
 	if strings.HasPrefix(modelLower, "gpt-oss:120b") {
 		return s.fallbackPrices["gpt-oss:120b"]
 	}
@@ -1513,7 +1544,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// OpenAI（GPT-5 / Codex 族）：仅匹配已知型号，避免未知 OpenAI 型号误计价。
 	if normalized := normalizeKnownOpenAICodexModel(modelLower); normalized != "" {
 		switch normalized {
-		case "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
+		case "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
 			return s.fallbackPrices[normalized]
 		case "gpt-6-astra":
 			return s.fallbackPrices["gpt-6-astra"]
@@ -1748,7 +1779,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
 				OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
-				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
+				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "" || openai.GPT63ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
 				CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
 				CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
 				CacheReadPricePerToken:             litellmPricing.CacheReadInputTokenCost,
@@ -2310,7 +2341,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 		return &cloned
 	}
 	normalized := normalizeKnownOpenAICodexModel(model)
-	usesCacheWritePremium := isOpenAIGPT56Model(normalized) || isOpenAIGPT6AstraModel(normalized) || (openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "")
+	usesCacheWritePremium := isOpenAIGPT56Model(normalized) || isOpenAIGPT6AstraModel(normalized) || (openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "" || openai.GPT63ModelID(normalized) != "")
 	needsCacheCreationPolicy := usesCacheWritePremium && !pricing.CacheCreationPriceExplicit && (pricing.CacheCreationPricePerToken <= 0 ||
 		(pricing.InputPricePerTokenPriority > 0 && pricing.CacheCreationPricePerTokenPriority <= 0))
 	fastRatio := openAIModelFastPricingRatio(normalized)
@@ -2340,7 +2371,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	}
 	if fastRatio > 0 {
 		enforceOpenAIFastPricingRatio(&cloned, fastRatio)
-		if (openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "") && cloned.CacheCreationPriceExplicit {
+		if (openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "" || openai.GPT63ModelID(normalized) != "") && cloned.CacheCreationPriceExplicit {
 			cloned.CacheCreationPricePerTokenPriority = cloned.CacheCreationPricePerToken * fastRatio
 		}
 	}
@@ -2352,7 +2383,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 // 档的模型（如 gpt-5.5-pro、gpt-5.4-mini/nano）返回 0。
 func openAIModelFastPricingRatio(normalized string) float64 {
 	switch normalized {
-	case "gpt-5.4", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
+	case "gpt-5.4", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
 		return 2.0
 	case "gpt-5.5":
 		return 2.5
