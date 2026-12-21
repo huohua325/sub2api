@@ -46,6 +46,10 @@ func (f *poolAttemptFakeQuotaRepo) GetByUserPlatform(context.Context, int64, str
 	return f.rec, nil
 }
 
+func (f *poolAttemptFakeQuotaRepo) QuotaWeekMode(context.Context) string {
+	return service.PlatformQuotaWeekModeRegistration
+}
+
 type poolAttemptFakeChannelRepo struct {
 	service.ChannelRepository
 	channels   []service.Channel

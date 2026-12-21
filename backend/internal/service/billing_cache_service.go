@@ -1255,8 +1255,12 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 	}
 
 	// --- cache HIT with current schema → 直接用 entry，不查 DB ---
-	weekMode := s.platformQuotaWeekMode(ctx)
 	if cacheErr == nil && ok && entry != nil && entry.SchemaVersion == UserPlatformQuotaCacheSchemaV1 {
+		isSentinel := entry.DailyLimitUSD == nil && entry.WeeklyLimitUSD == nil && entry.MonthlyLimitUSD == nil
+		if isSentinel {
+			return nil
+		}
+		weekMode := s.platformQuotaWeekMode(ctx)
 		now := time.Now()
 		dailyUsage := entry.DailyUsageUSD
 		weeklyUsage := entry.WeeklyUsageUSD
@@ -1294,11 +1298,7 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 		// 超时 50ms:覆盖正常路径与可接受抖动;Redis 异常时 hot path 不阻塞超过此值。
 		// 用 context.Background()+短超时,避免请求 ctx 取消导致刷新丢失。
 		// 显式 setCancel()(而非 defer):缩短 context 生命周期,避免 defer 延迟到函数返回。
-		// isSentinel 判定「该 entry 无任何 limit」(DB 无行时回填的短 TTL sentinel),跨窗口命中时跳过 refresh:
-		// refresh 会把短 TTL 误升级为 86400s;其 enforcement(下方 limit!=nil 比较)因 limit 全 nil 永远放行,
-		// 跳过 refresh 不改变结果。
-		isSentinel := entry.DailyLimitUSD == nil && entry.WeeklyLimitUSD == nil && entry.MonthlyLimitUSD == nil
-		if windowExpired && s.cache != nil && !isSentinel {
+		if windowExpired && s.cache != nil {
 			refreshed := &UserPlatformQuotaCacheEntry{
 				DailyUsageUSD:      dailyUsage,
 				WeeklyUsageUSD:     weeklyUsage,
@@ -1391,6 +1391,7 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 		return nil
 	}
 
+	weekMode := s.platformQuotaWeekMode(ctx)
 	now := time.Now()
 	dailyUsage := rec.DailyUsageUSD
 	weeklyUsage := rec.WeeklyUsageUSD
@@ -1569,6 +1570,9 @@ func (s *BillingCacheService) CheckUserPlatformQuotaEligibilityForRequest(ctx co
 		return nil
 	}
 	if group != nil && group.IsSubscriptionType() && subscription != nil {
+		return nil
+	}
+	if groupHasPurposeWallet(group) {
 		return nil
 	}
 	if user == nil {

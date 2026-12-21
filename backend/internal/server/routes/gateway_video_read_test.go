@@ -448,6 +448,10 @@ func (r *videoRouteQuotaRepo) GetByUserPlatform(context.Context, int64, string) 
 	return nil, nil
 }
 
+func (r *videoRouteQuotaRepo) QuotaWeekMode(context.Context) string {
+	return service.PlatformQuotaWeekModeRegistration
+}
+
 type videoRouteUserRepo struct {
 	service.UserRepository
 }
