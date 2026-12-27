@@ -21,6 +21,7 @@ type SystemSettings struct {
 	PromoCodeEnabled                    bool
 	PasswordResetEnabled                bool
 	FrontendURL                         string
+	FrontendURLAllowlist                []string
 	InvitationCodeEnabled               bool
 	PlatformQuotaWeekMode               string // registration 或 monday
 	TotpEnabled                         bool   // TOTP 双因素认证

@@ -32,6 +32,7 @@ type UpdateSettingsRequest struct {
 	PromoCodeEnabled                    bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                bool                         `json:"password_reset_enabled"`
 	FrontendURL                         string                       `json:"frontend_url"`
+	FrontendURLAllowlist                *[]string                    `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled               bool                         `json:"invitation_code_enabled"`
 	PlatformQuotaWeekMode               string                       `json:"platform_quota_week_mode"`
 	TotpEnabled                         bool                         `json:"totp_enabled"`             // TOTP 双因素认证
@@ -1276,6 +1277,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
+	frontendURLAllowlist := append([]string(nil), previousSettings.FrontendURLAllowlist...)
+	if req.FrontendURLAllowlist != nil {
+		normalizedAllowlist, err := config.NormalizeFrontendURLAllowlist(*req.FrontendURLAllowlist)
+		if err != nil {
+			response.BadRequest(c, "Frontend URL allowlist invalid: "+err.Error())
+			return
+		}
+		frontendURLAllowlist = normalizedAllowlist
+	} else {
+		omitted[service.SettingKeyFrontendURLAllowlist] = struct{}{}
+	}
 
 	// 自定义菜单项验证
 	const (
@@ -1550,6 +1562,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                    req.PromoCodeEnabled,
 		PasswordResetEnabled:                req.PasswordResetEnabled,
 		FrontendURL:                         req.FrontendURL,
+		FrontendURLAllowlist:                frontendURLAllowlist,
 		InvitationCodeEnabled:               req.InvitationCodeEnabled,
 		PlatformQuotaWeekMode:               req.PlatformQuotaWeekMode,
 		TotpEnabled:                         req.TotpEnabled,
@@ -2224,6 +2237,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       updatedSettings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   updatedSettings.PasswordResetEnabled,
 		FrontendURL:                                            updatedSettings.FrontendURL,
+		FrontendURLAllowlist:                                   updatedSettings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  updatedSettings.InvitationCodeEnabled,
 		PlatformQuotaWeekMode:                                  updatedSettings.PlatformQuotaWeekMode,
 		TotpEnabled:                                            updatedSettings.TotpEnabled,
