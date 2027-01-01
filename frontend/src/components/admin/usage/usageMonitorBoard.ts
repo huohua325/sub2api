@@ -1,6 +1,10 @@
 import type { UsageMonitorParent, UsageMonitorUser, UsageMonitorWallet } from '@/api/admin/usageMonitor'
 
-export const USAGE_MONITOR_LIVE_MS = 20_000
+// The monitor aggregates several durable ledgers. Refreshing every few seconds
+// only repeats the same expensive read and makes a busy admin page compete with
+// gateway traffic. Thirty seconds keeps the board live while leaving manual
+// reload available for an immediate check.
+export const USAGE_MONITOR_LIVE_MS = 30_000
 const NEAR_RATIO = 0.8
 const ACCOUNT_HIGH = 80
 

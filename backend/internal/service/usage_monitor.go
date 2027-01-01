@@ -10,6 +10,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -278,17 +279,39 @@ func (s *UsageMonitorService) Read(ctx context.Context) (*UsageMonitorView, erro
 		nowFn = time.Now
 	}
 	now := nowFn().UTC()
-	parents, err := s.store.ListOfficialParents(ctx)
-	if err != nil {
-		return nil, err
-	}
+	var parents []UsageMonitorParentRow
+	// The monitor is a read-only dashboard. It must use the durable snapshot
+	// already stored by the account refresh worker and never probe an upstream
+	// billing endpoint on an administrator page refresh. A probe here serialized
+	// all Grok accounts behind network latency and made a dashboard refresh
+	// compete with real gateway traffic.
 	usePoints := s.points != nil
-	if usePoints {
-		parents = s.points.PrepareParents(ctx, parents)
-	}
 	since := now.Add(-usageMonitorDiscoverWindow)
-	stampedIDs, err := s.store.ListStampedParentIDs(ctx, since)
-	if err != nil {
+	var stampedIDs []int64
+	var userRows []UsageMonitorUserRow
+	var groupIDs []int64
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		parents, err = s.store.ListOfficialParents(gctx)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		stampedIDs, err = s.store.ListStampedParentIDs(gctx, since)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		userRows, err = s.store.ListLiveUsers(gctx)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		groupIDs, err = s.store.ListExperimentGroupIDs(gctx)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 	stamped := make(map[int64]struct{}, len(stampedIDs))
@@ -315,8 +338,22 @@ func (s *UsageMonitorService) Read(ctx context.Context) (*UsageMonitorView, erro
 			stampQuery = append(stampQuery, row.ID)
 		}
 	}
-	stamps, err := s.store.ListLatestStamps(ctx, stampQuery, since)
-	if err != nil {
+	var stamps []UsageMonitorStamp
+	var experimentCounts []UsageMonitorExperimentCount
+	monthStart := ShanghaiMonthStart(now)
+	monthEnd := nextShanghaiMonthStart(now)
+	second, secondCtx := errgroup.WithContext(ctx)
+	second.Go(func() error {
+		var err error
+		stamps, err = s.store.ListLatestStamps(secondCtx, stampQuery, since)
+		return err
+	})
+	second.Go(func() error {
+		var err error
+		experimentCounts, err = s.store.ListExperimentRequestCounts(secondCtx, groupIDs, monthStart, monthEnd)
+		return err
+	})
+	if err := second.Wait(); err != nil {
 		return nil, err
 	}
 	stampByID := make(map[int64]*officialPoint, len(stamps))
@@ -324,21 +361,6 @@ func (s *UsageMonitorService) Read(ctx context.Context) (*UsageMonitorView, erro
 		if point := stampPoint(stamp); point != nil {
 			stampByID[stamp.AccountID] = point
 		}
-	}
-
-	userRows, err := s.store.ListLiveUsers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	groupIDs, err := s.store.ListExperimentGroupIDs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	monthStart := ShanghaiMonthStart(now)
-	monthEnd := nextShanghaiMonthStart(now)
-	experimentCounts, err := s.store.ListExperimentRequestCounts(ctx, groupIDs, monthStart, monthEnd)
-	if err != nil {
-		return nil, err
 	}
 
 	type decided struct {

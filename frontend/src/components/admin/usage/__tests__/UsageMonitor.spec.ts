@@ -502,7 +502,7 @@ describe('usage monitor page query', () => {
       await flushPromises()
       let releaseOld: (value: object) => void = () => {}
       api.getUsageMonitor.mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve }))
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(30_000)
       api.getUsageMonitor.mockResolvedValueOnce({
         generated_at: '2026-10-25T08:23:31Z',
         disclaimer: 'gateway_observed_only',

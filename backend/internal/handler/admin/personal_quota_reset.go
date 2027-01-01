@@ -72,6 +72,7 @@ func (h *UsageMonitorHandler) ResetPersonalQuota(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateUsageMonitorViewCache()
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, out)
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"golang.org/x/sync/errgroup"
 )
 
 // OfficialPointStore loads parent snapshots and one window aggregate.
@@ -359,7 +360,31 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 		for _, user := range view.Users {
 			ids = append(ids, user.ID)
 		}
-		readings, err := ledger.ReadCodingQuotas(ctx, ids, view.GeneratedAt)
+		var (
+			readings       []CodingQuotaReading
+			readingsErr    error
+			meterAnomalies map[int64]CodingMeterAnomaly
+			accountWeights map[int64]CodingAccountPointWeight
+		)
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			readings, readingsErr = ledger.ReadCodingQuotas(gctx, ids, view.GeneratedAt)
+			return nil
+		})
+		g.Go(func() error {
+			if reader, ok := s.store.(codingMeterAnomalyReader); ok {
+				meterAnomalies, _ = reader.ListCodingMeterAnomalies(gctx)
+			}
+			return nil
+		})
+		g.Go(func() error {
+			if reader, ok := s.store.(codingAccountWeightReader); ok {
+				accountWeights, _ = reader.ListCurrentCodingAccountWeights(gctx, view.GeneratedAt)
+			}
+			return nil
+		})
+		_ = g.Wait()
+		err := readingsErr
 		byUser := map[int64]map[string]OfficialPointResult{}
 		isolatedReadingsByUser := map[int64][]CodingQuotaReading{}
 		for _, reading := range readings {
@@ -373,18 +398,6 @@ func (s *OfficialPointService) ApplyMonitor(ctx context.Context, view *UsageMoni
 			}
 		}
 		applyMonitorCapacityAccounts(view, readings, err)
-		var meterAnomalies map[int64]CodingMeterAnomaly
-		if reader, ok := s.store.(codingMeterAnomalyReader); ok {
-			if loaded, aErr := reader.ListCodingMeterAnomalies(ctx); aErr == nil {
-				meterAnomalies = loaded
-			}
-		}
-		var accountWeights map[int64]CodingAccountPointWeight
-		if reader, ok := s.store.(codingAccountWeightReader); ok {
-			if loaded, wErr := reader.ListCurrentCodingAccountWeights(ctx, view.GeneratedAt); wErr == nil {
-				accountWeights = loaded
-			}
-		}
 		for i := range view.Parents {
 			text := budget.ForPurpose(view.Parents[i].Purpose)
 			if text != "" {

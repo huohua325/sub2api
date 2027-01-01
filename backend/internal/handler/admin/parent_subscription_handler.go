@@ -78,6 +78,7 @@ func (h *UsageMonitorHandler) ResyncParentSubscription(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateUsageMonitorViewCache()
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, out)
 }
@@ -184,6 +185,7 @@ func (h *UsageMonitorHandler) ApplyParentQuotaAudit(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateUsageMonitorViewCache()
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, out)
 }
@@ -256,6 +258,7 @@ func (h *UsageMonitorHandler) SetParentPointWeight(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateUsageMonitorViewCache()
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, out)
 }

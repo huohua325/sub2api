@@ -1,13 +1,14 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <div class="card flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-        <div class="min-w-0">
+      <div class="card overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-100 px-5 py-4 dark:border-dark-700">
+          <div class="min-w-0">
           <h1 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('admin.usageMonitor.title') }}</h1>
           <p class="mt-1 max-w-3xl text-sm leading-6 text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.description') }}</p>
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.liveEvery', { seconds: liveSeconds }) }}</p>
-        </div>
-        <div class="flex flex-wrap items-center gap-3">
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
           <p v-if="monitor?.generated_at" class="text-xs tabular-nums text-gray-500 dark:text-gray-400">
             {{ t('admin.usageMonitor.generatedAt') }} {{ formatDateTime(monitor.generated_at) || monitor.generated_at }}
             <template v-if="paused"> · {{ t('admin.usageMonitor.pausedLabel') }}</template>
@@ -21,6 +22,21 @@
           <button type="button" class="btn btn-primary" data-testid="usage-monitor-reload" :disabled="loading" @click="reload">
             {{ loading ? t('admin.usageMonitor.loading') : t('admin.usageMonitor.reload') }}
           </button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-3 bg-gray-50/70 px-5 py-3 dark:bg-dark-900/30 sm:grid-cols-3">
+          <div>
+            <p class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.adminLabel') }}</p>
+            <p class="mt-1 truncate text-sm font-semibold text-gray-900 dark:text-white">{{ adminIdentity }}</p>
+          </div>
+          <div>
+            <p class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.usersTitle') }}</p>
+            <p class="mt-1 text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ monitor ? users.length : '—' }}</p>
+          </div>
+          <div>
+            <p class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.parentsTitle') }}</p>
+            <p class="mt-1 text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ monitor ? parents.length : '—' }}</p>
+          </div>
         </div>
       </div>
       <p v-if="quietError" class="text-sm text-amber-700 dark:text-amber-300" data-testid="usage-monitor-stale">{{ quietError }}</p>
@@ -28,21 +44,23 @@
       <p v-if="loading && !monitor" class="text-sm text-gray-500 dark:text-gray-400" data-testid="usage-monitor-loading">{{ t('admin.usageMonitor.loading') }}</p>
       <template v-if="monitor">
         <UsageMonitorAttention :items="attention" :users="users" @open="scrollToId" />
-        <UsageMonitorCaps
-          :openai="capOpenai"
-          :grok="capGrok"
-          :group-caps="capGroups"
-          :isolated-groups="isolatedGroups"
-          :saving="capSaving"
-          :toggling-group-id="togglingGroupId"
-          :status="capStatus"
-          :error="capError"
-          :isolated-status="isolatedStatus"
-          :isolated-error="isolatedError"
-          @save="saveCaps"
-          @toggle-isolated="toggleIsolatedGroup"
-        />
-        <CodexResetPanel @changed="reload" />
+        <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <UsageMonitorCaps
+            :openai="capOpenai"
+            :grok="capGrok"
+            :group-caps="capGroups"
+            :isolated-groups="isolatedGroups"
+            :saving="capSaving"
+            :toggling-group-id="togglingGroupId"
+            :status="capStatus"
+            :error="capError"
+            :isolated-status="isolatedStatus"
+            :isolated-error="isolatedError"
+            @save="saveCaps"
+            @toggle-isolated="toggleIsolatedGroup"
+          />
+          <CodexResetPanel @changed="reload" />
+        </div>
         <PurposeWalletTable
           :users="users"
           :parents="parents"
@@ -53,11 +71,25 @@
           @adjust="openAdjust"
         />
         <UsageMonitorParents :parents="parents" :users="users" :changed-keys="changedKeys" :now="nowTick" @changed="reload" />
-        <UsageMonitorRecent :items="recent" :users="users" :parents="parents" :error="recentError" />
+        <section class="card overflow-hidden">
+          <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+            <div>
+              <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.usageMonitor.recentTitle') }}</h2>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ secondaryLoaded ? t('admin.usageMonitor.recentLoaded') : t('admin.usageMonitor.recentHint') }}</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-testid="usage-monitor-recent-toggle" @click="toggleRecent">
+              {{ recentOpen ? t('admin.usageMonitor.collapse') : t('admin.usageMonitor.expand') }}
+            </button>
+          </div>
+          <div v-if="recentOpen" class="border-t border-gray-100 p-4 dark:border-dark-700">
+            <p v-if="secondaryLoading && !secondaryLoaded" class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.usageMonitor.loading') }}</p>
+            <UsageMonitorRecent v-else :items="recent" :users="users" :parents="parents" :error="recentError" />
+          </div>
+        </section>
       </template>
       <p v-if="auditError" class="text-sm text-red-600 dark:text-red-400">{{ auditError }}</p>
       <div v-if="monitor">
-        <button type="button" class="btn btn-secondary" data-testid="audit-toggle" @click="auditOpen = !auditOpen">
+        <button type="button" class="btn btn-secondary" data-testid="audit-toggle" @click="toggleAudit">
           {{ auditOpen ? t('admin.usageMonitor.auditHide') : t('admin.usageMonitor.auditShow') }}
         </button>
         <div v-show="auditOpen" class="mt-4">
@@ -132,6 +164,9 @@ const auditsLoading = ref(false)
 const auditError = ref('')
 const auditHasMore = ref(false)
 const auditOpen = ref(false)
+const recentOpen = ref(false)
+const secondaryLoaded = ref(false)
+const secondaryLoading = ref(false)
 const auditUserId = ref<number | null>(null)
 const adjustUser = ref<UsageMonitorUser | null>(null)
 const adjustPurpose = ref('openai')
@@ -162,6 +197,10 @@ const liveSeconds = USAGE_MONITOR_LIVE_MS / 1000
 const parents = computed(() => monitor.value?.parents || [])
 const users = computed(() => monitor.value?.users || [])
 const isolatedGroups = computed(() => monitor.value?.isolated_groups || [])
+const adminIdentity = computed(() => {
+  const admin = users.value.find((user) => user.role === 'admin')
+  return admin?.email || admin?.username || t('admin.usageMonitor.adminUnknown')
+})
 const highlightUserId = computed(() => parseUserQuery(route.query.user))
 const attention = computed(() => attentionItems(parents.value, users.value))
 const adjustWallet = computed<UsageMonitorWallet | null>(() => {
@@ -354,6 +393,27 @@ async function loadRecent() {
   }
 }
 
+async function loadSecondary() {
+  if (secondaryLoaded.value || secondaryLoading.value) return
+  secondaryLoading.value = true
+  try {
+    await Promise.all([loadAudits(), loadRecent()])
+    secondaryLoaded.value = true
+  } finally {
+    secondaryLoading.value = false
+  }
+}
+
+async function toggleRecent() {
+  recentOpen.value = !recentOpen.value
+  if (recentOpen.value) await loadSecondary()
+}
+
+async function toggleAudit() {
+  auditOpen.value = !auditOpen.value
+  if (auditOpen.value) await loadSecondary()
+}
+
 async function loadAudits() {
   const token = ++auditToken
   auditsLoading.value = true
@@ -403,13 +463,17 @@ async function loadMoreAudits() {
 }
 
 async function reload() {
-  await Promise.all([loadMonitor(false), loadAudits(), loadRecent()])
+  const tasks: Promise<unknown>[] = [loadMonitor(false)]
+  if (secondaryLoaded.value || recentOpen.value || auditOpen.value) tasks.push(loadSecondary())
+  await Promise.all(tasks)
   await scrollToUser(highlightUserId.value)
 }
 
 async function refreshQuiet() {
-  if (paused.value || document.hidden || loading.value) return
-  await Promise.all([loadMonitor(true), loadRecent()])
+  if (paused.value || document.hidden || loading.value || refreshing.value) return
+  const tasks: Promise<unknown>[] = [loadMonitor(true)]
+  if (secondaryLoaded.value) tasks.push(loadRecent())
+  await Promise.all(tasks)
 }
 
 function onVisible() {
@@ -434,7 +498,9 @@ function closeAdjust() {
 
 async function refreshAfterAdjust() {
   const userId = adjustUser.value?.id ?? null
-  await Promise.all([loadMonitor(true), loadAudits(), loadRecent()])
+  const tasks: Promise<unknown>[] = [loadMonitor(true)]
+  if (secondaryLoaded.value) tasks.push(loadAudits(), loadRecent())
+  await Promise.all(tasks)
   if (userId == null) return
   const fresh = monitor.value?.users.find((item) => item.id === userId)
   if (fresh) adjustUser.value = fresh
@@ -453,7 +519,11 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', onVisible)
   liveTimer = window.setInterval(() => { void refreshQuiet() }, USAGE_MONITOR_LIVE_MS)
   clockTimer = window.setInterval(() => { if (!document.hidden) nowTick.value = Date.now() + clockOffset }, 1000)
-  await Promise.all([loadMonitor(false), loadAudits(), loadRecent(), loadCaps()])
+  await Promise.all([loadMonitor(false), loadCaps()])
+  if (highlightUserId.value) {
+    auditOpen.value = true
+    await loadSecondary()
+  }
   await scrollToUser(highlightUserId.value)
 })
 

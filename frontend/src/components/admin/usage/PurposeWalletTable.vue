@@ -22,7 +22,10 @@
                 :data-highlight="highlightUserId === user.id ? 'true' : 'false'"
               >
                 <td class="min-w-56 px-4 py-3 align-top">
-                  <p class="whitespace-nowrap text-base font-medium text-gray-900 dark:text-white">{{ user.email }}</p>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="whitespace-nowrap text-base font-medium text-gray-900 dark:text-white">{{ user.email }}</p>
+                    <span v-if="user.role === 'admin'" class="rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-950/40 dark:text-primary-200">{{ t('admin.usageMonitor.adminRole') }}</span>
+                  </div>
                   <p v-if="user.username && user.username !== user.email" class="mt-0.5 text-gray-500 dark:text-gray-400">{{ user.username }}</p>
                   <button v-if="hasShares(user)" type="button" class="mt-2 text-primary-600 hover:text-primary-700 dark:text-primary-400" @click="toggle(user.id)">
                     {{ openIds.has(user.id) ? t('admin.usageMonitor.hideAccounts') : t('admin.usageMonitor.showAccounts') }}
@@ -90,7 +93,7 @@ import CodingQuotaDiagnostics from './CodingQuotaDiagnostics.vue'
 import { useI18n } from 'vue-i18n'
 import type { IsolatedCodingGroup, UsageMonitorParent, UsageMonitorUser, UsageMonitorWallet } from '@/api/admin/usageMonitor'
 import { formatDateTime } from '@/utils/format'
-import { accountShares, purposeResetAt, purposeStatus, sortMonitorUsers, worstStatus, type PurposeStatus } from './usageMonitorBoard'
+import { accountShares, purposeResetAt, purposeStatus, sortMonitorUsers, type PurposeStatus } from './usageMonitorBoard'
 import { rechargeCountdownText } from './rechargeCountdownText'
 
 const props = withDefaults(defineProps<{
@@ -137,10 +140,12 @@ const ordered = computed(() => sortMonitorUsers(props.users))
 const openIds = ref(new Set<number>())
 
 function syncOpen() {
-  const next = new Set(openIds.value)
-  for (const user of props.users) {
-    const status = worstStatus(user)
-    if (props.highlightUserId === user.id || status === 'over' || status === 'near') next.add(user.id)
+  // Keep the overview compact. Near/over users are already surfaced in the
+  // attention panel, so account attribution stays collapsed until the admin
+  // explicitly opens it. A deep-linked user remains visible for navigation.
+  const next = new Set<number>()
+  if (props.highlightUserId && props.users.some((user) => user.id === props.highlightUserId)) {
+    next.add(props.highlightUserId)
   }
   openIds.value = next
 }

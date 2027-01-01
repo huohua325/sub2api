@@ -26,7 +26,23 @@ type UsageMonitorHandler struct {
 	svc usageMonitorReader
 }
 
+// The monitor is a read model assembled from several indexed aggregates. A
+// short process-local cache prevents concurrent admin tabs and the live timer
+// from issuing the same full scan repeatedly. It does not cache or mutate any
+// quota ledger, and all write handlers invalidate it explicitly.
+var usageMonitorViewCache = newSnapshotCache(10 * time.Second)
+
+const usageMonitorCacheKey = "admin-usage-monitor"
+
+func invalidateUsageMonitorViewCache() {
+	usageMonitorViewCache.Delete(usageMonitorCacheKey)
+}
+
 func NewUsageMonitorHandler(svc usageMonitorReader) *UsageMonitorHandler {
+	// A new handler normally means a new application wiring. Clearing here also
+	// prevents a test or a hot-reloaded handler from reusing another service's
+	// snapshot.
+	invalidateUsageMonitorViewCache()
 	return &UsageMonitorHandler{svc: svc}
 }
 
@@ -39,7 +55,20 @@ func (h *UsageMonitorHandler) Get(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	started := time.Now()
-	view, err := h.svc.Read(c.Request.Context())
+	entry, hit, err := usageMonitorViewCache.GetOrLoad(usageMonitorCacheKey, func() (any, error) {
+		return h.svc.Read(c.Request.Context())
+	})
+	view, ok := entry.Payload.(*service.UsageMonitorView)
+	if !ok || view == nil {
+		if err == nil {
+			err = infraerrors.ServiceUnavailable("USAGE_MONITOR_INVALID", "usage monitor returned an invalid snapshot")
+		}
+	}
+	if hit {
+		c.Header("X-MILE-Usage-Monitor-Cache", "hit")
+	} else {
+		c.Header("X-MILE-Usage-Monitor-Cache", "miss")
+	}
 	if elapsed := time.Since(started); elapsed > time.Second {
 		parents := 0
 		if view != nil {
@@ -93,6 +122,7 @@ func (h *UsageMonitorHandler) Adjust(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateUsageMonitorViewCache()
 	response.Success(c, out)
 }
 
@@ -189,5 +219,6 @@ func (h *UsageMonitorHandler) ConfirmCodingReset(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateUsageMonitorViewCache()
 	response.Success(c, out)
 }
