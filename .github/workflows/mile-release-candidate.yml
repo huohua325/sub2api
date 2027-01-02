@@ -104,7 +104,7 @@ jobs:
         working-directory: backend
         run: |
           set +e
-          go test -json -race ./internal/repository -run '^TestCodingQuotaDB' -count=1 > /tmp/quota-race.jsonl
+          go test -json -race ./internal/repository ./cmd/server -run '^(TestCodingQuotaDB|TestExperimentReconcileDB)' -count=1 > /tmp/quota-race.jsonl
           TEST_EXIT=$?
           set -e
           python3 - "$TEST_EXIT" <<'PY'
@@ -124,7 +124,7 @@ jobs:
                   act = ev.get('Action')
                   if act == 'output' and tname:
                       outputs.setdefault(tname, []).append(ev.get('Output', ''))
-                  if tname.startswith('TestCodingQuotaDB'):
+                  if tname.startswith(('TestCodingQuotaDB', 'TestExperimentReconcileDB')):
                       if act == 'pass': passed += 1
                       elif act == 'skip':
                           skipped += 1
@@ -183,6 +183,22 @@ jobs:
           go test -race ./internal/quotaudit/... -count=1
           go test -race ./internal/handler/admin -run 'TestPurposeAdjust|TestParentSubscription|TestParentQuotaAudit|TestParentPointWeight' -count=1
           go test -race -tags unit ./internal/pkg/t3gateway ./internal/server ./internal/server/routes ./internal/service -run 'TestGateway|TestNativeT3|TestDevelopmentWorkspaceAdminSession|TestFilterGrokFreeQuotaAccounts|TestOpenAIAccountSchedulerLoadBalanceAppliesGrokFreeQuotaGate|TestGrokFreeQuotaGateIsSchedulerOnlyAdminPathUnfiltered|TestSweepGrokFreeQuotaGateCacheDropsStaleEntries|TestResolveGrokFreeQuotaGateSettings|TestIsExplicitGrokFreeOAuthAccount|TestClassifyUpstreamTransportError|TestEvaluateGrokSubscriptionGuard|TestGrok429|TestResyncParentSubscription|TestParentQuotaAudit|TestParseCodingPointWeight|TestUsageMonitor|TestGrokQuota' -count=1
+      - name: Run experiment, API fallback, unified coding, and quota fault tests
+        working-directory: backend
+        run: |
+          # Tests that need PostgreSQL run, with zero skips allowed, in quota-postgres-race.
+          go test -v -race -tags unit ./cmd/server ./internal/handler ./internal/handler/admin ./internal/pkg/adminaccess \
+            ./internal/repository ./internal/server/middleware ./internal/server/routes ./internal/service -count=1 \
+            -run '^Test(Experiment|APIFallback|Unified|CodingQuota|CodingHealth|CheckPool|APIKeyAuthSeparates)' \
+            -skip '^(TestCodingQuotaDB|TestExperimentReconcileDBDryRunAndIdempotentApply)' > /tmp/mile-tests.log 2>&1 \
+            || { grep -vE '^ *(=== |--- PASS)' /tmp/mile-tests.log; exit 1; }
+          # A renamed test must not silently leave the gate.
+          for group in Experiment APIFallback Unified CodingQuota CodingHealth CheckPool APIKeyAuthSeparates; do
+            count=$(grep -c "^--- PASS: Test${group}" /tmp/mile-tests.log || true)
+            echo "${group}: ${count} passed"
+            test "$count" -gt 0
+          done
+          ! grep '^--- SKIP' /tmp/mile-tests.log
       - name: Build immutable Linux/amd64 embedded binary
         working-directory: backend
         run: |

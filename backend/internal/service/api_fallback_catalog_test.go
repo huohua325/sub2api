@@ -87,7 +87,8 @@ func TestAPIFallbackCatalogPreservesOrdinaryCompositeAPIAccounts(t *testing.T) {
 	require.Contains(t, models, "api-only-grok")
 	owner, err := s.resolveCompositeModelOwnership(ctx, group.ID, "coding-alias")
 	require.NoError(t, err)
-	require.True(t, owner.Ambiguous, "ordinary composite routing keeps existing API ownership semantics")
+	require.True(t, owner.Matched)
+	require.ElementsMatch(t, []string{PlatformOpenAI, PlatformGrok}, owner.CandidatePlatforms, "ordinary composite routing keeps existing API ownership semantics")
 	filtered := unifiedCodingCatalogAccounts(group, accounts)
 	require.Len(t, filtered, len(accounts))
 }

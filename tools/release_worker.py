@@ -250,6 +250,20 @@ def parse_allowed_additive_migrations(items):
     return allowed
 
 
+def pending_additive_migrations(before, allowed):
+    """Return the reviewed migrations this release still has to add.
+
+    A program-only rollback keeps the database, so a retry starts with migrations
+    that an earlier attempt committed. Those must carry the reviewed checksum and
+    are then covered by the rule that prior migrations never change.
+    """
+    applied = {row['filename']: row['checksum'] for row in before['migrations']}
+    changed = sorted(name for name, checksum in allowed.items() if applied.get(name, checksum) != checksum)
+    if changed:
+        raise DeliveryError(f'Reviewed migrations already applied with a different checksum: {changed}')
+    return {name: checksum for name, checksum in allowed.items() if name not in applied}
+
+
 def build_ci_upgrade_policy(expected_record, allowed_migrations=None):
     from upstream_v0225_upgrade import UpstreamV0225Upgrade
 
@@ -289,9 +303,12 @@ def build_ci_upgrade_policy(expected_record, allowed_migrations=None):
 
         def assert_preserved(self, before, after):
             from streaming_snapshot import SNAPSHOT_MODE, assert_streaming_preserved
+            pending = pending_additive_migrations(before, db_migrations)
             if before.get('snapshot_mode') == SNAPSHOT_MODE or after.get('snapshot_mode') == SNAPSHOT_MODE:
-                assert_streaming_preserved(before, after, self.contract['database_migrations'])
+                assert_streaming_preserved(before, after, pending)
                 return
+            # The inherited check compares additions with the contract.
+            self.contract = {**self.contract, 'database_migrations': pending}
             super().assert_preserved(before, after)
 
         def can_rollback(self, runtime):

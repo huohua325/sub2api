@@ -223,6 +223,13 @@ class ReleaseWorkerTests(unittest.TestCase):
             with self.assertRaises(DeliveryError):
                 policy.assert_preserved(base_snapshot, mutated)
 
+            # A retry after a program-only rollback starts with the reviewed migration applied.
+            retry = release_worker.build_ci_upgrade_policy(policy.expected, {'999_unexpected.sql': '2' * 64})
+            retry.assert_preserved(base_snapshot, mutated)
+            retry.assert_preserved(mutated, mutated)
+            with self.assertRaises(DeliveryError):
+                retry.assert_preserved(base_snapshot, base_snapshot)
+
 
 if __name__ == '__main__':
     unittest.main()

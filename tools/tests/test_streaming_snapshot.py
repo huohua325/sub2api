@@ -86,6 +86,53 @@ def _base_before_lines(charge_state='pending', charge_amount=None, usage_cost='0
 
 
 class StreamingSnapshotUnitTests(unittest.TestCase):
+    def test_ci_policy_accepts_retry_after_program_only_rollback(self):
+        as_of = '2026-12-16T12:00:00+00:00'
+        reviewed = {'276_a_notx.sql': 'b' * 64, '277_b.sql': 'c' * 64}
+        staged = {'version': 'v', 'source_commit': 'd' * 40, 'workflow_run_id': 1, 'binary_sha256': 'e' * 64,
+                  'migrations_count': 1, 'migrations_sha256': 'f' * 64}
+
+        def check(applied_before, applied_after, allowed=reviewed):
+            def lines(rows):
+                return _base_before_lines() + [
+                    _line('J', 'migrations', json.dumps({'filename': name, 'checksum': checksum}))
+                    for name, checksum in rows.items()]
+            before = consume_streaming_snapshot(lines(applied_before), as_of, watermark=None)
+            # The after snapshot reports tracked charges and total counts separately.
+            after_lines = []
+            for line in lines(applied_after):
+                tag, *fields = line.rstrip('\n').split('\t')
+                if tag == 'RM':
+                    continue
+                if tag == 'EC':
+                    after_lines.append(_line('ECP', fields[0], fields[2]))
+                    if fields[1] != 'settled':
+                        after_lines.append(_line('ECT', fields[2]))
+                    continue
+                after_lines.append(line)
+            after_lines += [_line('C', name, count) for name, count in {
+                'durable.coding_quota_reservations': '1', 'durable.coding_quota_reservation_events': '200',
+                'durable.coding_quota_billing_tasks': '300', 'requests': '2', 'experiment.attempts': '60'}.items()]
+            after = consume_streaming_snapshot(after_lines, as_of, watermark=extract_watermark(before))
+            release_worker.build_ci_upgrade_policy(staged, allowed).assert_preserved(before, after)
+
+        first = {'276_a_notx.sql': 'b' * 64}
+        check({}, reviewed)            # first attempt
+        check(reviewed, reviewed)      # everything was committed before the rollback
+        check(first, reviewed)         # only part of it was committed
+        rejected = {
+            'missing': ({}, first, reviewed),
+            'still missing on retry': (first, first, reviewed),
+            'wrong checksum': ({}, {**reviewed, '277_b.sql': '0' * 64}, reviewed),
+            'applied with another checksum': ({'276_a_notx.sql': '0' * 64}, {'276_a_notx.sql': '0' * 64}, first),
+            'unreviewed addition on retry': (reviewed, {**reviewed, '999_x.sql': '0' * 64}, reviewed),
+            'applied migration disappeared': (reviewed, first, reviewed),
+            'applied migration changed': (first, {'276_a_notx.sql': '0' * 64}, first),
+        }
+        for name, args in rejected.items():
+            with self.subTest(name), self.assertRaises(DeliveryError):
+                check(*args)
+
     def test_streaming_preserves_additive_migration_and_valid_experiment_settlement(self):
         as_of = '2026-12-16T12:00:00+00:00'
         before = consume_streaming_snapshot(_base_before_lines(), as_of, watermark=None)
