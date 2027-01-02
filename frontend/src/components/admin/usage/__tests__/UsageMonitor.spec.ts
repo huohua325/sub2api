@@ -763,4 +763,14 @@ describe('usage monitor entry points', () => {
     expect(users).toContain("path: '/admin/usage-monitor'")
     expect(users).toContain('query: { user: String(row.id) }')
   })
+
+  it('keeps the new usage monitor labels readable', () => {
+    expect(zhUsageMonitor.usageMonitor.adminLabel).toBe('\u5f53\u524d\u7ba1\u7406\u5458')
+    expect(zhUsageMonitor.usageMonitor.adminUnknown).toBe('\u7ba1\u7406\u5458')
+    expect(zhUsageMonitor.usageMonitor.adminRole).toBe('\u7ba1\u7406\u5458')
+    expect(zhUsageMonitor.usageMonitor.recentHint).toBe('\u4ec5\u5728\u9700\u8981\u65f6\u52a0\u8f7d\u6700\u8fd1\u8bf7\u6c42\uff0c\u4fdd\u6301\u6982\u89c8\u5feb\u901f')
+    expect(zhUsageMonitor.usageMonitor.recentLoaded).toBe('\u6700\u8fd1\u8bf7\u6c42\u5df2\u6309\u9700\u52a0\u8f7d')
+    expect(zhUsageMonitor.usageMonitor.expand).toBe('\u5c55\u5f00')
+    expect(zhUsageMonitor.usageMonitor.collapse).toBe('\u6536\u8d77')
+  })
 })
