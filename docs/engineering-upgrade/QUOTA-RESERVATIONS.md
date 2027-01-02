@@ -25,3 +25,10 @@
 ## 实施记录
 
 协议覆盖、审查修复、测试基线、观察门槛与回退要求见 [验收与运行说明](QUOTA-CONTROL-ACCEPTANCE.md)。上线后按 [只读观察检查](quota-control-readiness.sql) 分别核对 Codex/Grok，不自动启用 enforce。
+
+## 未完成工作索引与链路告警（2027-01-02）
+
+- 迁移 `276_coding_quota_open_work_indexes_notx.sql` 只并发创建三个部分索引，覆盖未完成预留、租约恢复、未入账结算任务，不改任何账本数据。中断后重跑会先清理无效索引。
+- 鉴权只读取本次请求对应的钱包，先定位个人周期再汇总账本；容量、权重、旧请求分组归属与完整读取口径一致，由 `TestCodingQuotaDBPoolReadMatchesFullLedger` 核对。
+- `shadow` 下账本或实验钱包读取失败仍拦截，但返回 503 `CODING_QUOTA_UNAVAILABLE`；403 `PURPOSE_QUOTA_EXHAUSTED` 只表示真正耗尽。
+- 后台每分钟只读检查：结算任务超过 10 分钟未入账、失败任务增加、24 小时内无法确认的预留达到 10 条、可调度母账号读数超过 1 小时未更新。告警写入错误日志 `coding_quota_health_alert`，并沿用账号额度通知的开关和收件人发邮件；持续问题每 6 小时最多提醒一次，进程重启后会重新提醒。告警不重试、不结算、不释放任何任务。

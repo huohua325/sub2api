@@ -297,12 +297,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				if abortIfPurposeQuotaExhausted(c, apiKey, apiKeyService) {
 					return
 				}
-			} else if blocked, message := purposeOrBalanceBlock(c, apiKey, apiKeyService, cfg); blocked {
-				code := "INSUFFICIENT_BALANCE"
-				if message != "Insufficient account balance" {
-					code = "PURPOSE_QUOTA_EXHAUSTED"
-				}
-				AbortWithError(c, 403, code, message)
+			} else if block := purposeOrBalanceBlock(c, apiKey, apiKeyService, cfg); block != nil {
+				AbortWithError(c, block.status, block.code, block.message)
 				return
 			}
 		}
@@ -441,35 +437,45 @@ func setGroupContext(c *gin.Context, group *service.Group) {
 }
 
 func abortIfPurposeQuotaExhausted(c *gin.Context, apiKey *service.APIKey, apiKeyService *service.APIKeyService) bool {
-	blocked, checked := purposeQuotaExhausted(c, apiKey, apiKeyService)
-	if !checked || !blocked {
+	block, _ := purposeQuotaBlock(c, apiKey, apiKeyService)
+	if block == nil {
 		return false
 	}
-	AbortWithError(c, 403, "PURPOSE_QUOTA_EXHAUSTED", "This use has no remaining quota")
+	AbortWithError(c, block.status, block.code, block.message)
 	return true
 }
 
-func purposeQuotaExhausted(c *gin.Context, apiKey *service.APIKey, apiKeyService *service.APIKeyService) (blocked bool, checked bool) {
-	if apiKey == nil || apiKey.User == nil || apiKey.Group == nil || apiKeyService == nil {
-		return false, false
-	}
-	return apiKeyService.PurposeBlocks(c.Request.Context(), apiKey.User.ID, apiKey.Group)
+// quotaBlock is the client-facing reason for rejecting a request before routing.
+type quotaBlock struct {
+	status        int
+	code, message string
 }
 
-func purposeOrBalanceBlock(c *gin.Context, apiKey *service.APIKey, apiKeyService *service.APIKeyService, cfg *config.Config) (bool, string) {
-	if apiKey != nil && apiKey.User != nil && apiKey.Group != nil && apiKeyService != nil {
-		blocked, checked := apiKeyService.PurposeBlocks(c.Request.Context(), apiKey.User.ID, apiKey.Group)
-		if checked {
-			if blocked {
-				return true, "This use has no remaining quota"
-			}
-			return false, ""
-		}
+// purposeQuotaBlock fails closed when the ledger cannot be read, but reports a
+// retryable 503 so a database fault is not mistaken for a used-up allowance.
+func purposeQuotaBlock(c *gin.Context, apiKey *service.APIKey, apiKeyService *service.APIKeyService) (block *quotaBlock, checked bool) {
+	if apiKey == nil || apiKey.User == nil || apiKey.Group == nil || apiKeyService == nil {
+		return nil, false
+	}
+	checked, err := apiKeyService.CheckPurposeQuota(c.Request.Context(), apiKey.User.ID, apiKey.Group)
+	switch {
+	case err == nil:
+		return nil, checked
+	case errors.Is(err, service.ErrCodingQuotaExhausted):
+		return &quotaBlock{403, "PURPOSE_QUOTA_EXHAUSTED", "This use has no remaining quota"}, checked
+	default:
+		return &quotaBlock{503, "CODING_QUOTA_UNAVAILABLE", "Quota service temporarily unavailable; retry later"}, checked
+	}
+}
+
+func purposeOrBalanceBlock(c *gin.Context, apiKey *service.APIKey, apiKeyService *service.APIKeyService, cfg *config.Config) *quotaBlock {
+	if block, checked := purposeQuotaBlock(c, apiKey, apiKeyService); checked {
+		return block
 	}
 	if apiKey != nil && apiKey.User != nil && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
-		return true, "Insufficient account balance"
+		return &quotaBlock{403, "INSUFFICIENT_BALANCE", "Insufficient account balance"}
 	}
-	return false, ""
+	return nil
 }
 
 // apiKeyBalanceBelowAuthThreshold 保持鉴权层的历史语义：仅在余额耗尽（<=0）时拒绝。

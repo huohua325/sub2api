@@ -18,6 +18,37 @@ func codingCapacityCTE(asOf string) string {
 )`, asOf)
 }
 
+// codingProjectionEpochsCTE turns the append-only weight and capacity events into
+// non-overlapping validity ranges. A ledger scan can then join each request to
+// its epoch once instead of running ordered lookups for every row. It requires
+// codingCapacityCTE with the same asOf earlier in the WITH list.
+func codingProjectionEpochsCTE(asOf string) string {
+	return fmt.Sprintf(`capacity_epochs AS (
+ SELECT f.*,LAG(f.effective_at) OVER(PARTITION BY f.account_id,f.purpose ORDER BY f.effective_at) AS previous_at
+ FROM capacity_factors f
+), weight_epochs AS (
+ SELECT account_id,purpose,point_weight,effective_at,
+ LEAD(effective_at) OVER(PARTITION BY account_id,purpose ORDER BY effective_at,id) AS next_at
+ FROM coding_quota_account_weights WHERE effective_at<=%s
+)`, asOf)
+}
+
+// codingProjectionEpochsJoinSQL exposes at most one cap and one wt row per request,
+// selecting the same events as codingCapacityFactorSQL and codingAccountWeightSQL.
+func codingProjectionEpochsJoinSQL(alias string) string {
+	return fmt.Sprintf(`
+ LEFT JOIN capacity_epochs cap ON cap.account_id=%[1]s.account_id AND cap.purpose=%[1]s.purpose
+   AND cap.effective_at>%[1]s.started_at AND (cap.previous_at IS NULL OR cap.previous_at<=%[1]s.started_at)
+ LEFT JOIN weight_epochs wt ON wt.account_id=%[1]s.account_id AND wt.purpose=%[1]s.purpose
+   AND wt.effective_at<=%[1]s.started_at AND (wt.next_at IS NULL OR wt.next_at>%[1]s.started_at)`, alias)
+}
+
+// Joined equivalents of the per-row projection helpers below.
+const (
+	codingJoinedCapacityFactorSQL = `CASE WHEN q.metering_source='api_fallback' THEN 1 ELSE COALESCE(cap.factor,1) END`
+	codingJoinedPointWeightSQL    = `CASE WHEN q.metering_source='api_fallback' THEN 1 ELSE COALESCE(wt.point_weight,1) END`
+)
+
 func codingCapacityFactorSQL(account, purpose, basis string) string {
 	return fmt.Sprintf(`COALESCE((SELECT f.factor FROM capacity_factors f
  WHERE f.account_id=%s AND f.purpose=%s AND f.effective_at>%s ORDER BY f.effective_at LIMIT 1),1)`, account, purpose, basis)
@@ -51,13 +82,12 @@ func codingRequestPointWeightSQL(alias, asOf string) string {
 // window and capacity stage. The unknown state and original estimate stay intact.
 // A different/absent window, missing rate or later meter cannot manufacture an
 // exact charge or silently turn an unknown request into a free settled request.
+// The surrounding query must include codingProjectionEpochsJoinSQL("q").
 func codingProjectedEstimateSQL(asOf string) string {
 	return fmt.Sprintf(`CASE WHEN q.metering_source='subscription' AND q.state='unmetered' AND q.weight>0 THEN COALESCE(
- (SELECT CASE WHEN f.previous_rate>0
-  AND q.official_window_end BETWEEN f.window_end-INTERVAL '5 minutes' AND f.window_end+INTERVAL '5 minutes'
-  THEN q.weight*f.previous_rate END FROM capacity_factors f
-  WHERE f.account_id=q.account_id AND f.purpose=q.purpose AND f.effective_at>q.started_at
-  ORDER BY f.effective_at LIMIT 1),
+ CASE WHEN cap.previous_rate>0
+  AND q.official_window_end BETWEEN cap.window_end-INTERVAL '5 minutes' AND cap.window_end+INTERVAL '5 minutes'
+  THEN q.weight*cap.previous_rate END,
  CASE WHEN m.points_per_weight>0 AND q.started_at>=COALESCE(m.calibration_started_at,'-infinity'::timestamptz)
   AND COALESCE(m.calibration_started_at,'-infinity'::timestamptz)<=%s AND m.observed_at<=%s+INTERVAL '1 minute'
   AND q.official_window_end BETWEEN m.window_end-INTERVAL '5 minutes' AND m.window_end+INTERVAL '5 minutes'

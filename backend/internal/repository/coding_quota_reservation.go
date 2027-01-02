@@ -81,16 +81,9 @@ func (r *UsageMonitorRepository) ReserveCodingQuota(ctx context.Context, in serv
 	if err == nil && oldState != "reserved" && oldState != "sent" {
 		return out, fmt.Errorf("reservation is already %s", oldState)
 	}
-	readings, err := readCodingQuotasAt(ctx, tx, []int64{in.UserID}, in.StartedAt, in.Now)
+	reading, err := readCodingQuotaPoolAt(ctx, tx, in.UserID, in.Purpose, in.QuotaGroupID, in.StartedAt, in.Now)
 	if err != nil {
 		return out, err
-	}
-	var reading *service.CodingQuotaReading
-	for i := range readings {
-		if readings[i].Purpose == in.Purpose && readings[i].GroupID == in.QuotaGroupID {
-			reading = &readings[i]
-			break
-		}
 	}
 	if reading == nil {
 		return out, service.ErrCodingQuotaUnavailable

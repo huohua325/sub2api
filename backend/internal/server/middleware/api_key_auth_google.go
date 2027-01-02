@@ -209,14 +209,14 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				abortWithGoogleError(c, status, err.Error())
 				return
 			}
-			if blocked, checked := purposeQuotaExhausted(c, apiKey, apiKeyService); checked && blocked {
-				abortWithGoogleError(c, 403, "This use has no remaining quota")
+			if block, _ := purposeQuotaBlock(c, apiKey, apiKeyService); block != nil {
+				abortWithGoogleError(c, block.status, block.message)
 				return
 			}
 
 			c.Set(string(ContextKeySubscription), subscription)
-		} else if blocked, message := purposeOrBalanceBlock(c, apiKey, apiKeyService, cfg); blocked {
-			abortWithGoogleError(c, 403, message)
+		} else if block := purposeOrBalanceBlock(c, apiKey, apiKeyService, cfg); block != nil {
+			abortWithGoogleError(c, block.status, block.message)
 			return
 		}
 

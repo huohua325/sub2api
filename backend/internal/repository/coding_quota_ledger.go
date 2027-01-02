@@ -21,8 +21,49 @@ func (r *UsageMonitorRepository) ReadCodingQuotas(ctx context.Context, users []i
 	return readCodingQuotas(ctx, r.db, users, now)
 }
 
+// ReadCodingQuotaPool reads only the wallet charged by one gateway request.
+// It returns nil when that wallet does not exist.
+func (r *UsageMonitorRepository) ReadCodingQuotaPool(ctx context.Context, user int64, purpose string, groupID int64, now time.Time) (*service.CodingQuotaReading, error) {
+	if err := r.ready(); err != nil {
+		return nil, err
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Compiling this short query costs more than running it, as for admission.
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('jit','off',true)`); err != nil {
+		return nil, err
+	}
+	return readCodingQuotaPoolAt(ctx, tx, user, purpose, groupID, now, now)
+}
+
+func readCodingQuotaPoolAt(ctx context.Context, db codingQuotaQueryer, user int64, purpose string, groupID int64, periodAt, capacityAt time.Time) (*service.CodingQuotaReading, error) {
+	var w service.CodingQuotaReading
+	err := db.QueryRowContext(ctx, `WITH `+codingWindowsCTE+`
+ SELECT id,purpose,group_id,group_name,start,reason FROM windows WHERE $1::timestamptz IS NOT NULL`, capacityAt.UTC(), pq.Array([]int64{user}), periodAt.UTC(), purpose, max(groupID, 0)).
+		Scan(&w.UserID, &w.Purpose, &w.GroupID, &w.GroupName, &w.Start, &w.ResetReason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A known period lets the planner size the scan. With a computed one it
+	// expects few rows and rescans every small side table once per request.
+	rows, err := queryCodingLedger(ctx, db, `windows AS (
+ SELECT $2::bigint AS id,$3::text AS purpose,$4::bigint AS group_id,$5::text AS group_name,$6::timestamptz AS start,$7::text AS reason
+)`, capacityAt.UTC(), w.UserID, w.Purpose, w.GroupID, w.GroupName, w.Start, w.ResetReason)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
 type codingQuotaQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 // Legacy charges without a recorded pool can use the original bill's group.
@@ -38,39 +79,51 @@ func readCodingQuotas(ctx context.Context, db codingQuotaQueryer, users []int64,
 }
 
 func readCodingQuotasAt(ctx context.Context, db codingQuotaQueryer, users []int64, periodAt, capacityAt time.Time) ([]service.CodingQuotaReading, error) {
-	factor := codingRequestCapacityFactorSQL("q")
-	weight := codingRequestPointWeightSQL("q", "$3::timestamptz")
-	rows, err := db.QueryContext(ctx, `
-WITH RECURSIVE `+codingCapacityCTE("$3::timestamptz")+`, pools AS (
+	return queryCodingLedger(ctx, db, codingWindowsCTE, capacityAt.UTC(), pq.Array(users), periodAt.UTC(), "", int64(-1))
+}
+
+// codingWindowsCTE resolves the current personal period of each pool. $1 belongs
+// to the surrounding query, $2 lists users and $3 is the period time. An empty $4
+// and a negative $5 select every purpose and group.
+const codingWindowsCTE = `pools AS (
  SELECT u.id,p.purpose,0::bigint AS group_id,''::text AS group_name
  FROM users u CROSS JOIN(VALUES('openai'),('grok')) p(purpose)
- WHERE u.id=ANY($1::bigint[]) AND u.deleted_at IS NULL
+ WHERE u.id=ANY($2::bigint[]) AND u.deleted_at IS NULL
+ AND $5::bigint<=0 AND ($4::text='' OR p.purpose=$4)
  UNION ALL
  SELECT u.id,ig.purpose,ig.group_id,COALESCE(to_jsonb(g)->>'name','Group '||ig.group_id::text) AS group_name
  FROM users u
  JOIN coding_quota_isolated_groups ig ON ig.enabled
  JOIN groups g ON g.id=ig.group_id AND g.deleted_at IS NULL AND COALESCE(to_jsonb(g)->>'status','active')='active'
- WHERE u.id=ANY($1::bigint[]) AND u.deleted_at IS NULL
+ WHERE u.id=ANY($2::bigint[]) AND u.deleted_at IS NULL
+ AND ($5::bigint<0 OR ig.group_id=$5) AND ($4::text='' OR ig.purpose=$4)
  AND (
    NOT COALESCE((to_jsonb(g)->>'is_exclusive')::boolean,FALSE)
    OR COALESCE(to_jsonb(u)->>'role','user')='admin'
    OR EXISTS(SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id=u.id AND uag.group_id=ig.group_id)
-   OR EXISTS(SELECT 1 FROM coding_quota_requests q`+codingRequestPoolJoinSQL+`
+   OR EXISTS(SELECT 1 FROM coding_quota_requests q` + codingRequestPoolJoinSQL + `
      WHERE q.user_id=u.id AND q.purpose=ig.purpose AND quota_pool.group_id=ig.group_id)
  )
 ), anchors AS (
  SELECT pl.id,pl.purpose,pl.group_id,pl.group_name,GREATEST(COALESCE(a.window_start,u.created_at),
    CASE WHEN pl.purpose='openai' THEN COALESCE((SELECT MAX(effective_at) FROM coding_quota_reset_events
-     WHERE status='confirmed' AND effective_at<=$2),'-infinity'::timestamptz) ELSE '-infinity'::timestamptz END) AS anchor,
+     WHERE status='confirmed' AND effective_at<=$3),'-infinity'::timestamptz) ELSE '-infinity'::timestamptz END) AS anchor,
    CASE WHEN pl.purpose='openai' AND EXISTS(SELECT 1 FROM coding_quota_reset_events
-     WHERE status='confirmed' AND effective_at>COALESCE(a.window_start,u.created_at) AND effective_at<=$2)
+     WHERE status='confirmed' AND effective_at>COALESCE(a.window_start,u.created_at) AND effective_at<=$3)
      THEN 'platform_reset' ELSE 'personal_week' END AS reason
  FROM pools pl
  JOIN users u ON u.id=pl.id
  LEFT JOIN user_purpose_allowances a ON a.user_id=pl.id AND a.purpose=pl.purpose
 ), windows AS (
- SELECT *,anchor+FLOOR(GREATEST(EXTRACT(EPOCH FROM($2-anchor)),0)/604800)*INTERVAL '168 hours' AS start FROM anchors
-)
+ SELECT *,anchor+FLOOR(GREATEST(EXTRACT(EPOCH FROM($3-anchor)),0)/604800)*INTERVAL '168 hours' AS start FROM anchors
+)`
+
+// queryCodingLedger sums the ledger over a windows CTE. $1 is always capacityAt;
+// args start at $2 and belong to that CTE.
+func queryCodingLedger(ctx context.Context, db codingQuotaQueryer, windows string, capacityAt time.Time, args ...any) ([]service.CodingQuotaReading, error) {
+	const factor, weight = codingJoinedCapacityFactorSQL, codingJoinedPointWeightSQL
+	rows, err := db.QueryContext(ctx, `
+WITH RECURSIVE `+codingCapacityCTE("$1::timestamptz")+`, `+codingProjectionEpochsCTE("$1::timestamptz")+`, `+windows+`
 SELECT w.id,w.purpose,w.group_id,w.group_name,w.start,w.start+INTERVAL '168 hours',w.reason,
  COALESCE(q.used,0)::text,COALESCE(q.pending,0)::text,COALESCE(q.pending_count,0),
  COALESCE(q.unmetered_count,0),COALESCE(q.imported,FALSE),q.updated_at,COALESCE(q.accounts,'[]'::jsonb)
@@ -81,12 +134,12 @@ FROM windows w LEFT JOIN LATERAL(
  'pending_count',a.pending_count,'unmetered_count',a.unmetered_count) ORDER BY a.account_id) FILTER(WHERE a.account_id IS NOT NULL) accounts
  FROM (
  SELECT q.account_id,ROUND(SUM(((q.points+COALESCE(c.delta,0))*`+weight+`)/`+factor+`),8) used,
- ROUND(COALESCE(SUM(((`+codingProjectedEstimateSQL("$3::timestamptz")+`)*`+weight+`)/`+factor+`) FILTER(WHERE q.state IN('pending','unmetered')),0),8) pending,
+ ROUND(COALESCE(SUM(((`+codingProjectedEstimateSQL("$1::timestamptz")+`)*`+weight+`)/`+factor+`) FILTER(WHERE q.state IN('pending','unmetered')),0),8) pending,
  COUNT(*) FILTER(WHERE q.state='pending') pending_count,COUNT(*) FILTER(WHERE q.state='unmetered') unmetered_count,
  BOOL_OR(q.state='imported') imported,MAX(GREATEST(q.updated_at,c.created_at)) updated_at
  FROM coding_quota_requests q`+codingRequestPoolJoinSQL+`
  LEFT JOIN coding_quota_corrections c ON c.request_row_id=q.id
- LEFT JOIN coding_quota_meters m ON m.account_id=q.account_id AND m.purpose=q.purpose
+ LEFT JOIN coding_quota_meters m ON m.account_id=q.account_id AND m.purpose=q.purpose`+codingProjectionEpochsJoinSQL("q")+`
  WHERE q.user_id=w.id AND q.purpose=w.purpose
  AND COALESCE(quota_pool.group_id,0)=w.group_id
  AND q.started_at>=w.start AND q.started_at<w.start+INTERVAL '168 hours'
@@ -95,14 +148,14 @@ FROM windows w LEFT JOIN LATERAL(
  LEFT JOIN personal_quota_reset_scopes ps ON ps.reset_id=pe.id
  WHERE pr.request_row_id=q.id AND pe.target_user_id=w.id AND pe.purpose=w.purpose
  AND COALESCE(ps.group_id,0)=w.group_id
- AND pe.period_start=w.start AND pe.period_end=w.start+INTERVAL '168 hours' AND pe.created_at<=$3)
+ AND pe.period_start=w.start AND pe.period_end=w.start+INTERVAL '168 hours' AND pe.created_at<=$1)
  GROUP BY q.account_id) a
-) q ON TRUE ORDER BY w.id,w.purpose,w.group_id`, pq.Array(users), periodAt.UTC(), capacityAt.UTC())
+) q ON TRUE ORDER BY w.id,w.purpose,w.group_id`, append([]any{capacityAt}, args...)...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := make([]service.CodingQuotaReading, 0, len(users)*2)
+	out := make([]service.CodingQuotaReading, 0, 2)
 	for rows.Next() {
 		var v service.CodingQuotaReading
 		var updatedAt sql.NullTime

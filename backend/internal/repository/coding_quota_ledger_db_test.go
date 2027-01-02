@@ -95,6 +95,9 @@ func quotaTestDB(t *testing.T, seed string) (*sql.DB, *UsageMonitorRepository, t
 	isolatedGroups, err := migrations.FS.ReadFile("275_coding_quota_isolated_groups.sql")
 	require.NoError(t, err)
 	require.NoError(t, applyMigrationsFS(context.Background(), db, fstest.MapFS{"275_coding_quota_isolated_groups.sql": &fstest.MapFile{Data: isolatedGroups}}))
+	openWork, err := migrations.FS.ReadFile("276_coding_quota_open_work_indexes_notx.sql")
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(context.Background(), db, fstest.MapFS{"276_coding_quota_open_work_indexes_notx.sql": &fstest.MapFile{Data: openWork}}))
 	var base time.Time
 	require.NoError(t, db.QueryRow(`SELECT window_start FROM user_purpose_allowances WHERE user_id=1 AND purpose='openai'`).Scan(&base))
 	return db, NewUsageMonitorRepository(db), base

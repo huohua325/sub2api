@@ -354,32 +354,39 @@ func (s *APIKeyService) SetOfficialPoints(points *OfficialPointService) {
 // Experiment keeps the yuan wallet. checked is false when no allowance applies,
 // so callers keep the shared-balance rule.
 func (s *APIKeyService) PurposeBlocks(ctx context.Context, userID int64, group *Group) (blocked bool, checked bool) {
+	checked, err := s.CheckPurposeQuota(ctx, userID, group)
+	return err != nil, checked
+}
+
+// CheckPurposeQuota is PurposeBlocks with the reason. A ledger that cannot be
+// read still blocks, but as retryable ErrCodingQuotaUnavailable, not exhaustion.
+func (s *APIKeyService) CheckPurposeQuota(ctx context.Context, userID int64, group *Group) (checked bool, err error) {
 	if s == nil || group == nil || userID <= 0 {
-		return false, false
+		return false, nil
 	}
 	purpose := PurposeForRequest(ctx, group)
 	if IsUnifiedCodingGroup(group) && purpose == "" {
 		// Authentication precedes route resolution. The gateway must recheck
 		// the resolved provider before forwarding; never fall back to balance.
-		return false, true
+		return true, nil
 	}
 	if purpose == "" {
-		return false, false
+		return false, nil
 	}
 	if purpose == PurposeOpenAI || purpose == PurposeGrok {
 		if s.officialPoints == nil {
-			return false, true
+			return true, nil
 		}
 		groupID := s.officialPoints.IsolatedGroupID(ctx, group)
-		blocked, _ := s.officialPoints.BlocksForGroup(ctx, userID, purpose, groupID)
-		return blocked, true
+		_, err := s.officialPoints.CheckPool(ctx, userID, purpose, groupID)
+		return true, err
 	}
 	if s.purposeAllowances == nil {
-		return false, false
+		return false, nil
 	}
 	rows, err := s.purposeAllowances.List(ctx, userID)
 	if err != nil {
-		return true, true
+		return true, ErrCodingQuotaUnavailable
 	}
 	now := time.Now()
 	for _, row := range rows {
@@ -387,9 +394,12 @@ func (s *APIKeyService) PurposeBlocks(ctx context.Context, userID int64, group *
 			continue
 		}
 		used, _ := EffectivePurposeUsage(row, now)
-		return row.LimitAmount >= 0 && used >= row.LimitAmount, true
+		if row.LimitAmount >= 0 && used >= row.LimitAmount {
+			return true, ErrCodingQuotaExhausted
+		}
+		return true, nil
 	}
-	return false, true
+	return true, nil
 }
 
 // CheckUnifiedCodingQuota must run after route resolution and before forwarding.
@@ -401,10 +411,11 @@ func (s *APIKeyService) CheckUnifiedCodingQuota(ctx context.Context, userID int6
 	if s == nil || s.officialPoints == nil || s.officialPoints.store == nil || userID <= 0 || PurposeForRequest(ctx, group) == "" {
 		return ErrCodingQuotaUnavailable
 	}
-	if blocked, checked := s.PurposeBlocks(ctx, userID, group); !checked || blocked {
-		return ErrCodingQuotaExhausted
+	checked, err := s.CheckPurposeQuota(ctx, userID, group)
+	if err == nil && !checked {
+		return ErrCodingQuotaUnavailable
 	}
-	return nil
+	return err
 }
 
 func (s *APIKeyService) AuthLookupMetrics() APIKeyAuthLookupMetrics {

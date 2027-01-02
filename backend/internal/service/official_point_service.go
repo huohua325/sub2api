@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math/big"
 	"sort"
 	"strconv"
@@ -34,9 +35,15 @@ type OfficialPointService struct {
 	alertedAnomalies map[int64]time.Time
 	isolatedGroups   map[int64]string
 	isolatedGroupsAt time.Time
-	workerMu         sync.Mutex
-	workerCancel     context.CancelFunc
-	workerDone       chan struct{}
+
+	// Used only by the background metering loop.
+	healthCheckedAt   time.Time
+	healthAlertedAt   map[string]time.Time
+	healthFailedTasks int
+
+	workerMu     sync.Mutex
+	workerCancel context.CancelFunc
+	workerDone   chan struct{}
 }
 
 func (s *OfficialPointService) SetAlertNotifier(notifier SubscriptionAlertNotifier) {
@@ -49,6 +56,12 @@ func (s *OfficialPointService) NotifyGrok429(account *Account) {
 	if s != nil && s.grok != nil {
 		s.grok.Notify429ForTokenRefresh(account)
 	}
+}
+
+// CodingQuotaPoolReader reads the single wallet a gateway request would charge.
+// A nil reading without an error means the wallet does not exist.
+type CodingQuotaPoolReader interface {
+	ReadCodingQuotaPool(ctx context.Context, userID int64, purpose string, groupID int64, now time.Time) (*CodingQuotaReading, error)
 }
 
 type codingMeterAnomalyReader interface {
@@ -212,23 +225,57 @@ func (s *OfficialPointService) Blocks(ctx context.Context, userID int64, purpose
 // BlocksForGroup checks either the shared platform pool (groupID <= 0) or one
 // isolated coding group pool (groupID > 0).
 func (s *OfficialPointService) BlocksForGroup(ctx context.Context, userID int64, purpose string, groupID int64) (blocked bool, checked bool) {
+	checked, err := s.CheckPool(ctx, userID, purpose, groupID)
+	return err != nil, checked
+}
+
+// CheckPool is BlocksForGroup with the reason: ErrCodingQuotaExhausted for a used
+// up wallet, ErrCodingQuotaUnavailable when the ledger cannot be read. Both block.
+func (s *OfficialPointService) CheckPool(ctx context.Context, userID int64, purpose string, groupID int64) (checked bool, err error) {
 	if s == nil || s.store == nil {
-		return false, false
+		return false, nil
 	}
 	if purpose != PurposeOpenAI && purpose != PurposeGrok {
-		return false, false
+		return false, nil
 	}
-	key := CodingQuotaPoolKey(purpose, groupID)
-	cards := s.pointsForUser(ctx, userID, false)
-	card, ok := cards[key]
+	card := s.poolCard(ctx, userID, purpose, groupID)
+	if card.DataStatus == "error" {
+		if CodingControlMode(purpose) == "enforce" {
+			return true, nil
+		} // Selected-parent admission returns the authoritative 503.
+		return true, ErrCodingQuotaUnavailable
+	}
+	if card.Blocked {
+		return true, ErrCodingQuotaExhausted
+	}
+	return true, nil
+}
+
+func (s *OfficialPointService) poolCard(ctx context.Context, userID int64, purpose string, groupID int64) OfficialPointResult {
+	failed := OfficialPointResult{Blocked: true, DataStatus: "error"}
+	if reader, ok := s.store.(CodingQuotaPoolReader); ok {
+		now := time.Now()
+		if s.now != nil {
+			now = s.now()
+		}
+		reading, err := reader.ReadCodingQuotaPool(ctx, userID, purpose, groupID, now)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("coding_quota_read_failed", "purpose", purpose, "error", err)
+			}
+			return failed
+		}
+		if reading == nil {
+			return failed
+		}
+		return codingQuotaResult(*reading, s.Budget(ctx).ForPool(purpose, groupID))
+	}
+	card, ok := s.pointsForUser(ctx, userID, false)[CodingQuotaPoolKey(purpose, groupID)]
 	if !ok && groupID > 0 {
 		// Fall back to fail-closed error when an enabled isolated pool reading is missing.
-		card = OfficialPointResult{Blocked: true, DataStatus: "error"}
+		return failed
 	}
-	if card.DataStatus == "error" && CodingControlMode(purpose) == "enforce" {
-		return false, true
-	} // Selected-parent admission returns the authoritative 503.
-	return card.Blocked, true
+	return card
 }
 
 func (s *OfficialPointService) pointsForUser(ctx context.Context, userID int64, probe bool) map[string]OfficialPointResult {

@@ -68,6 +68,7 @@ const usageLogsOfficialWindowUserCostIndexMigration = "253_usage_monitor_officia
 const usageLogsOfficialWindowUserCostIndex = "idx_usage_logs_official_window_user_cost"
 const usageLogsAPIKeyCostIndexMigration = "249_add_usage_logs_api_key_cost_index_notx.sql"
 const usageLogsAPIKeyCostIndex = "idx_usage_logs_api_key_created_cost"
+const codingOpenWorkIndexesMigration = "276_coding_quota_open_work_indexes_notx.sql"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -317,6 +318,13 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsOfficialWindowUserCostIndex)
 	case usageLogsAPIKeyCostIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsAPIKeyCostIndex)
+	case codingOpenWorkIndexesMigration:
+		for _, indexName := range []string{"coding_quota_reservations_open", "coding_quota_reservations_lease", "coding_quota_billing_tasks_open"} {
+			if err := dropInvalidIndexIfPresent(ctx, db, indexName); err != nil {
+				return err
+			}
+		}
+		return nil
 	default:
 		return nil
 	}

@@ -181,6 +181,7 @@ func (s *OfficialPointService) Start(ctx context.Context) {
 			if err := s.reconcileLedger(cycleCtx, ledger); err != nil && workerCtx.Err() == nil {
 				slog.Warn("coding_quota_reconcile_failed", "error", err)
 			}
+			s.checkCodingHealth(cycleCtx, time.Now().UTC())
 			cycleCancel()
 			select {
 			case <-workerCtx.Done():
