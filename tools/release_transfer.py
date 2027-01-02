@@ -90,7 +90,12 @@ def transfer(package, host, remote, proxy, output):
             if error.code != 302: raise
             url = error.headers['Location']
         parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != 'https' or not parsed.hostname.endswith('.githubusercontent.com'):
+        # GitHub currently serves temporary draft-asset redirects from either
+        # githubusercontent.com or its Azure blob backend. Both URLs are
+        # short-lived and are still constrained to the private draft asset.
+        if parsed.scheme != 'https' or not (
+                parsed.hostname.endswith('.githubusercontent.com')
+                or parsed.hostname.endswith('.blob.core.windows.net')):
             raise DeliveryError('Unexpected temporary asset host')
         command = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', host,
                    'python3 -c ' + shlex.quote(DOWNLOAD)]
